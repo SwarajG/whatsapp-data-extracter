@@ -1,0 +1,75 @@
+[
+  {
+    "id": "Q1",
+    "query": "What is the current status and key details of the NTPC Nabinagar BOP tender?",
+    "mustContainFacts": [
+      "2x800",
+      "4000",
+      "TCE",
+      "02.07.2025",
+      "consortium",
+      "extension"
+    ],
+    "expectedTopics": ["BOP", "DEADLINE_CHANGE", "CONSORTIUM"],
+    "expectedProjects": ["Nabinagar"],
+    "notes": "Should mention multiple deadline extensions, TCE as engineering partner, consortium agreement revision by NTPC"
+  },
+  {
+    "id": "Q2",
+    "query": "Who won the GSECL Ukai and DVC Raghunathpur BOP tenders and at what values?",
+    "mustContainFacts": [
+      "DRA",
+      "4461",
+      "TKIL",
+      "3820",
+      "Tata Projects",
+      "4078"
+    ],
+    "expectedTopics": ["BID_RESULT"],
+    "expectedProjects": ["GSECL Ukai", "Raghunathpur"],
+    "notes": "DRA won Ukai at 4461 Cr; TKIL-Gaja JV won Raghunathpur at 3820 Cr; Tata Projects was L2 at 4078 Cr"
+  },
+  {
+    "id": "Q3",
+    "query": "What are the common PQ (pre-qualification) criteria across NTPC BOP tenders?",
+    "mustContainFacts": [
+      "720",
+      "500",
+      "240",
+      "bank guarantee",
+      "turnover"
+    ],
+    "expectedTopics": ["QUALIFICATION"],
+    "expectedProjects": [],
+    "notes": "720 Cr annual turnover, 500 MW plant experience, 240 Cr BG requirement"
+  },
+  {
+    "id": "Q4",
+    "query": "Summarize all BOP tenders KCPL has bid on or considered, with their current status",
+    "mustContainFacts": [
+      "Nabinagar",
+      "Gadarwara",
+      "Singareni",
+      "Simhadri",
+      "Pudimadaka",
+      "Saumidhri",
+      "Telangana"
+    ],
+    "expectedTopics": ["BOP"],
+    "expectedProjects": ["Nabinagar", "Gadarwara", "Singareni", "Simhadri", "Pudimadaka"],
+    "notes": "Should cover all active and considered tenders"
+  },
+  {
+    "id": "Q5",
+    "query": "What is the role of TCE (Tata Consulting Engineers) in KCPL's BOP bid strategy?",
+    "mustContainFacts": [
+      "engineering",
+      "Nabinagar",
+      "Gadarwara",
+      "escalation"
+    ],
+    "expectedTopics": ["ENGINEERING", "PRE_BID"],
+    "expectedProjects": ["Nabinagar", "Gadarwara"],
+    "notes": "TCE engaged for pre-bid engineering; escalation letter sent due to delays"
+  }
+]

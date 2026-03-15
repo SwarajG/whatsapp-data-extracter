@@ -1,0 +1,43 @@
+{
+  "name": "whatsapp-chat-rag",
+  "version": "1.0.0",
+  "description": "RAG-based Q&A pipeline for WhatsApp group chat exports",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "test": "node node_modules/jest-cli/bin/jest.js --runInBand",
+    "test:unit": "node node_modules/jest-cli/bin/jest.js tests/unit --runInBand",
+    "test:e2e": "node node_modules/jest-cli/bin/jest.js tests/e2e --runInBand",
+    "ingest": "ts-node scripts/ingestChat.ts",
+    "queries": "ts-node scripts/runTestQueries.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.40.0",
+    "@qdrant/js-client-rest": "^1.13.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "multer": "^1.4.5-lts.1",
+    "openai": "^4.77.0",
+    "uuid": "^11.0.5",
+    "wink-bm25-text-search": "^3.1.2",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/jest": "^29.5.14",
+    "@types/multer": "^1.4.12",
+    "@types/node": "^22.10.7",
+    "@types/supertest": "^6.0.2",
+    "@types/uuid": "^10.0.0",
+    "jest": "^29.7.0",
+    "supertest": "^7.0.0",
+    "ts-jest": "^29.2.5",
+    "ts-node": "^10.9.2",
+    "ts-node-dev": "^2.0.0",
+    "typescript": "^5.7.3"
+  }
+}
