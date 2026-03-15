@@ -1,7 +1,5 @@
-import * as fs from 'fs';
-import * as path from 'path';
-import { scrollAll } from '../indexer/qdrantClient';
-import { config } from '../config';
+import { LRUCache } from 'lru-cache';
+import { scrollAllForChat, getDistinctChatIds } from '../indexer/qdrantClient';
 
 // wink-bm25-text-search v3
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -12,11 +10,6 @@ export interface BM25SearchResult {
   score: number;
 }
 
-interface IndexState {
-  chunkIds: string[];
-  count: number;
-}
-
 // Common English stop words for lightweight token filtering
 const STOP_WORDS = new Set([
   'a', 'an', 'the', 'is', 'it', 'in', 'on', 'at', 'to', 'for', 'of', 'and',
@@ -25,10 +18,6 @@ const STOP_WORDS = new Set([
   'did', 'will', 'can', 'could', 'would', 'should', 'may', 'also', 'any',
 ]);
 
-/**
- * Simple tokenizer: lowercase, split on non-alphanumeric, remove stop words + short tokens.
- * Used as the single prep task for the BM25 engine.
- */
 function tokenize(text: string): string[] {
   return text
     .toLowerCase()
@@ -36,94 +25,106 @@ function tokenize(text: string): string[] {
     .filter((t) => t.length >= 2 && !STOP_WORDS.has(t));
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let engine: any = null;
-let indexState: IndexState | null = null;
+interface CachedIndex {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  engine: any;
+  chunkIds: string[];
+}
+
+// LRU cache: max 25 chatIds (~5 MB each = ~125 MB max heap)
+const bm25Cache = new LRUCache<string, CachedIndex>({ max: 25 });
+
+// Mutex: prevents duplicate parallel rebuilds for the same chatId
+const inFlightBuilds = new Map<string, Promise<void>>();
 
 /**
- * Builds (or rebuilds) the BM25 index from all chunks in Qdrant.
- * Persists the chunk ID list to disk for restart recovery.
+ * Builds (or rebuilds) the BM25 index for a specific chatId.
+ * Thread-safe: concurrent calls for the same chatId await the same build promise.
  */
-export async function buildBM25Index(): Promise<void> {
-  console.log('Building BM25 index...');
+export async function buildBM25IndexForChat(chatId: string): Promise<void> {
+  const existing = inFlightBuilds.get(chatId);
+  if (existing) return existing;
 
-  const allChunks = await scrollAll();
-  if (allChunks.length === 0) {
-    console.warn('No chunks found in Qdrant — BM25 index will be empty.');
-    return;
+  const buildPromise = (async () => {
+    console.log(`[BM25] Building index for chatId ${chatId}...`);
+    const chunks = await scrollAllForChat(chatId);
+
+    if (chunks.length === 0) {
+      console.warn(`[BM25] No chunks found for chatId ${chatId} — index will be empty.`);
+      return;
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const engine: any = winkBM25();
+    engine.defineConfig({ fldWeights: { text: 1 } });
+    engine.definePrepTasks([tokenize]);
+
+    const chunkIds: string[] = [];
+    for (const chunk of chunks) {
+      engine.addDoc({ text: chunk.text }, chunkIds.length);
+      chunkIds.push(chunk.chunkId);
+    }
+
+    engine.consolidate();
+    bm25Cache.set(chatId, { engine, chunkIds });
+    console.log(`[BM25] Index built for chatId ${chatId}: ${chunks.length} documents.`);
+  })();
+
+  inFlightBuilds.set(chatId, buildPromise);
+  try {
+    await buildPromise;
+  } finally {
+    inFlightBuilds.delete(chatId);
   }
-
-  engine = winkBM25();
-
-  // v3 API: defineConfig BEFORE definePrepTasks
-  engine.defineConfig({ fldWeights: { text: 1 } });
-  engine.definePrepTasks([tokenize]);
-
-  const chunkIds: string[] = [];
-
-  for (const chunk of allChunks) {
-    const docId = chunkIds.length;
-    engine.addDoc({ text: chunk.text }, docId);
-    chunkIds.push(chunk.chunkId);
-  }
-
-  engine.consolidate();
-
-  indexState = { chunkIds, count: allChunks.length };
-
-  persistIndexState(indexState);
-
-  console.log(`BM25 index built with ${allChunks.length} documents.`);
 }
 
 /**
- * Searches the BM25 index. Returns scored results sorted descending.
- * v3 search() returns [[docId, score], ...] tuples.
+ * Searches the BM25 index for a specific chatId.
+ * Triggers a rebuild if the index is not cached (e.g., evicted by LRU).
  */
-export function searchBM25(query: string, topK: number = 20): BM25SearchResult[] {
-  if (!engine || !indexState) {
-    console.warn('BM25 index not built — returning empty results.');
+export async function searchBM25ForChat(
+  query: string,
+  chatId: string,
+  topK: number = 20
+): Promise<BM25SearchResult[]> {
+  if (!bm25Cache.has(chatId)) {
+    await buildBM25IndexForChat(chatId);
+  }
+
+  const cached = bm25Cache.get(chatId);
+  if (!cached) {
+    console.warn(`[BM25] No index available for chatId ${chatId} — returning empty.`);
     return [];
   }
 
-  const results: Array<[number, number]> = engine.search(query, topK);
-
+  const results: Array<[number, number]> = cached.engine.search(query, topK);
   return results
     .map(([docId, score]: [number, number]) => ({
-      chunkId: indexState!.chunkIds[docId] ?? '',
+      chunkId: cached.chunkIds[docId] ?? '',
       score,
     }))
     .filter((r) => r.chunkId !== '');
 }
 
 /**
- * Returns the number of documents in the current BM25 index.
+ * Returns the number of documents in the BM25 index for a chatId.
  */
-export function getBM25IndexSize(): number {
-  return indexState?.count ?? 0;
+export function getBM25IndexSize(chatId: string): number {
+  return bm25Cache.get(chatId)?.chunkIds.length ?? 0;
 }
 
 /**
- * Loads the persisted index state from disk (chunk ID list).
- * Returns true if successfully loaded.
+ * Warms the BM25 cache for all known chatIds at startup.
+ * Builds 4 indexes in parallel to avoid thundering herd.
  */
-export function loadIndexState(): boolean {
-  try {
-    if (!fs.existsSync(config.bm25IndexPath)) return false;
-    const raw = fs.readFileSync(config.bm25IndexPath, 'utf8');
-    indexState = JSON.parse(raw) as IndexState;
-    return true;
-  } catch {
-    return false;
-  }
-}
+export async function warmBM25Cache(): Promise<void> {
+  const chatIds = await getDistinctChatIds();
+  if (chatIds.length === 0) return;
 
-function persistIndexState(state: IndexState): void {
-  try {
-    const dir = path.dirname(config.bm25IndexPath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(config.bm25IndexPath, JSON.stringify(state), 'utf8');
-  } catch (err) {
-    console.warn('Failed to persist BM25 index state:', err);
+  console.log(`[BM25] Warming cache for ${chatIds.length} chat(s)...`);
+  const CONCURRENCY = 4;
+  for (let i = 0; i < chatIds.length; i += CONCURRENCY) {
+    await Promise.all(chatIds.slice(i, i + CONCURRENCY).map((id) => buildBM25IndexForChat(id)));
   }
+  console.log('[BM25] Cache warm-up complete.');
 }

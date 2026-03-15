@@ -7,7 +7,7 @@ export const router = Router();
 router.get('/health', async (_req: Request, res: Response) => {
   const qdrantOk = await healthCheck();
   const chunksIndexed = qdrantOk ? await getChunkCount() : 0;
-  const bm25Size = getBM25IndexSize();
+  const bm25Size = getBM25IndexSize('default');
 
   res.json({
     status: 'ok',

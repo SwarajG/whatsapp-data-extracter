@@ -3,35 +3,16 @@ import { PAYLOAD_FIELDS } from '../indexer/schema';
 
 const MAX_CONTEXT_CHARS = 20000;
 
-const DOMAIN_GLOSSARY = `DOMAIN GLOSSARY (for reference):
-BOP = Balance of Plant (non-boiler/non-turbine civil and auxiliary systems in a power plant)
-L1 = Lowest Bidder (tender winner in Indian govt procurement)
-L2 = Second-lowest bidder
-Cr = Crore (Indian monetary unit; 1 Cr = 10 million INR)
-PQ / PQ Criteria = Pre-Qualification criteria
-BG = Bank Guarantee
-EPC = Engineering, Procurement & Construction
-STPP = Super Thermal Power Project
-USC = Ultra Super Critical (advanced boiler technology)
-NTPC = National Thermal Power Corporation (India's largest power utility)
-BHEL = Bharat Heavy Electricals Limited (Indian PSU)
-DVC = Damodar Valley Corporation
-SCCL = Singareni Collieries Company Limited
-GSECL = Gujarat State Electricity Corporation Limited
-TCE = Tata Consulting Engineers
-NIT = Notice Inviting Tender
----`;
-
 /**
  * Assembles retrieved chunks into a coherent LLM context string.
  *
  * Steps:
  * 1. Deduplicate chunks with >50% overlapping message IDs
  * 2. Sort chronologically
- * 3. Prepend domain glossary
+ * 3. Optionally prepend domain glossary
  * 4. Cap at MAX_CONTEXT_CHARS (drop lowest-ranked chunks first)
  */
-export function assembleContext(chunks: RetrievedChunk[]): string {
+export function assembleContext(chunks: RetrievedChunk[], glossary?: string): string {
   // Step 1: Deduplicate
   const deduped = deduplicateChunks(chunks);
 
@@ -46,7 +27,8 @@ export function assembleContext(chunks: RetrievedChunk[]): string {
   // We already sorted chronologically, so re-sort by rank for budget trimming
   const byRank = [...deduped].sort((a, b) => a.rank - b.rank);
   const selectedChunks: RetrievedChunk[] = [];
-  let totalChars = DOMAIN_GLOSSARY.length + 200; // budget for glossary + separators
+  const glossaryBudget = glossary ? glossary.length + 4 : 0;
+  let totalChars = glossaryBudget + 200; // budget for glossary + separators
 
   for (const chunk of byRank) {
     const text = chunk.payload[PAYLOAD_FIELDS.text] as string ?? '';
@@ -70,7 +52,8 @@ export function assembleContext(chunks: RetrievedChunk[]): string {
     return `--- Excerpt ${i + 1} [${formatDate(start)} → ${formatDate(end)}] ---\n${text}`;
   });
 
-  return DOMAIN_GLOSSARY + '\n\n' + sections.join('\n\n');
+  const header = glossary ? glossary + '\n\n' : '';
+  return header + sections.join('\n\n');
 }
 
 /**

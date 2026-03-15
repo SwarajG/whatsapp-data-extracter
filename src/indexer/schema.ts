@@ -15,12 +15,15 @@ export const VECTOR_CONFIG = {
  */
 export const PAYLOAD_FIELDS = {
   chunkId: 'chunkId',
+  chatId: 'chatId',        // tenant key — mandatory filter on all queries
   sourceFile: 'sourceFile',
   startTimestamp: 'startTimestamp', // ISO string stored as keyword for range filtering
   endTimestamp: 'endTimestamp',
   messageCount: 'messageCount',
   senders: 'senders',
   topicTags: 'topicTags',
+  topicThread: 'topicThread',  // dominant entity name for topic-scoped filtering
+  chunkLevel: 'chunkLevel',    // 0 = raw message chunk, 1 = digest summary
   projectNames: 'projectNames',
   companyNames: 'companyNames',
   monetaryValues: 'monetaryValues',

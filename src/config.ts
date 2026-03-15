@@ -15,7 +15,15 @@ function optionalEnv(key: string, defaultValue: string): string {
 
 function optionalEnvInt(key: string, defaultValue: number): number {
   const val = process.env[key];
-  return val ? parseInt(val, 10) : defaultValue;
+  if (!val) return defaultValue;
+  const parsed = parseInt(val, 10);
+  return isNaN(parsed) ? defaultValue : parsed;
+}
+
+function optionalEnvBool(key: string, defaultValue: boolean): boolean {
+  const val = process.env[key];
+  if (!val) return defaultValue;
+  return val.toLowerCase() === 'true' || val === '1';
 }
 
 function optionalEnvFloat(key: string, defaultValue: number): number {
@@ -54,7 +62,15 @@ export const config = {
   // App
   port: optionalEnvInt('PORT', 3000),
 
+  // Features
+  enableWebSearch: optionalEnvBool('ENABLE_WEB_SEARCH', false),
+  enableDigestChunks: optionalEnvBool('ENABLE_DIGEST_CHUNKS', false),
+
+  // Discovery
+  discoveryModel: optionalEnv('DISCOVERY_MODEL', 'claude-haiku-4-5-20251001'),
+
   // Paths
   dataDir: path.resolve(process.cwd(), 'data'),
   bm25IndexPath: path.resolve(process.cwd(), 'data', 'bm25Index', 'bm25.json'),
+  entityDictionaryDir: path.resolve(process.cwd(), 'data', 'dictionaries'),
 };

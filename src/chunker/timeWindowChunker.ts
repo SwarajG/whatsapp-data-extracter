@@ -1,4 +1,4 @@
-import { v4 as uuidv4 } from 'uuid';
+import { createHash } from 'crypto';
 import { CleanMessage } from '../parser/types';
 import { Chunk, ChunkMetadata } from './types';
 import { config } from '../config';
@@ -88,19 +88,38 @@ function splitByTimeGap(
   return windows;
 }
 
+/**
+ * Produces a deterministic UUID-format chunk ID from stable time-window boundaries.
+ * Using timestamps (not content hash) ensures stability even if text format changes.
+ * Re-ingesting the same file produces the same IDs → safe Qdrant upserts (no duplicates).
+ */
+function deterministicChunkId(
+  sourceFile: string,
+  startTimestamp: Date,
+  endTimestamp: Date,
+  messageCount: number
+): string {
+  const input = `${sourceFile}|${startTimestamp.toISOString()}|${endTimestamp.toISOString()}|${messageCount}`;
+  const hash = createHash('sha256').update(input).digest('hex');
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}`;
+}
+
 function buildChunk(messages: CleanMessage[], sourceFile: string): Chunk {
   const senders = [...new Set(messages.map((m) => m.sender).filter((s) => s !== 'system'))];
   const startTimestamp = messages[0].timestamp;
   const endTimestamp = messages[messages.length - 1].timestamp;
 
   const metadata: ChunkMetadata = {
-    chunkId: uuidv4(),
+    chunkId: deterministicChunkId(sourceFile, startTimestamp, endTimestamp, messages.length),
     sourceFile,
     startTimestamp,
     endTimestamp,
     messageCount: messages.length,
     senders,
-    topicTags: [],       // populated later by extractor
+    topicTags: [],        // populated later by extractor
+    topicThread: null,    // populated later by topicThreadAssigner
+    chunkLevel: 0,        // raw message chunk
+    parentChunkId: null,
     projectNames: [],
     companyNames: [],
     monetaryValues: [],

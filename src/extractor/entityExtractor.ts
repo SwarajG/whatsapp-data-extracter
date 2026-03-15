@@ -1,4 +1,4 @@
-import { PROJECT_ALIASES, COMPANY_ALIASES } from './dictionaries';
+import type { ChatEntityConfig } from './entityDiscovery';
 
 export interface ExtractedEntities {
   projectNames: string[];
@@ -6,25 +6,44 @@ export interface ExtractedEntities {
   monetaryValues: string[];
 }
 
-// Indian currency value regex
-const VALUE_REGEX =
-  /(\d+(?:,\d+)*(?:\.\d+)?)\s*(Cr|Crore|crore|Lakh|lakh|INR|Rs\.?)/g;
+// Monetary value regex — matches any number followed by common currency units
+// Units are injected from the entity config (e.g. "Cr", "USD", "EUR")
+// Falls back to a broad set if config has no units
+const DEFAULT_MONETARY_UNITS = ['Cr', 'Crore', 'crore', 'Lakh', 'lakh', 'INR', 'Rs', 'USD', 'EUR', 'K', 'M', 'B'];
 
-// Pre-compile all patterns at module load time for performance
-const PROJECT_PATTERNS: Array<{ canonical: string; patterns: RegExp[] }> =
-  buildPatterns(PROJECT_ALIASES);
+function buildMonetaryRegex(units: string[]): RegExp {
+  // Sort longest-first so "Crore" matches before "Cr" in the same text
+  const sorted = [...units].sort((a, b) => b.length - a.length);
+  const unitPattern = sorted.map(escapeRegex).join('|');
+  return new RegExp(`(\\d+(?:,\\d+)*(?:\\.\\d+)?)\\s*(${unitPattern})`, 'g');
+}
 
-const COMPANY_PATTERNS: Array<{ canonical: string; patterns: RegExp[] }> =
-  buildPatterns(COMPANY_ALIASES);
+// Module-level compiled patterns — re-initialized by initExtractor
+let PROJECT_PATTERNS: Array<{ canonical: string; patterns: RegExp[] }> = [];
+let COMPANY_PATTERNS: Array<{ canonical: string; patterns: RegExp[] }> = [];
+let VALUE_REGEX: RegExp = buildMonetaryRegex(DEFAULT_MONETARY_UNITS);
+
+/**
+ * Initializes the extractor with per-chat entity patterns.
+ * Call once at ingest/query time for a specific chatId.
+ * All entity names are safely escaped before building RegExp objects (ReDoS guard).
+ */
+export function initExtractor(entityConfig: ChatEntityConfig): void {
+  PROJECT_PATTERNS = buildPatterns(entityConfig.projectNames);
+  COMPANY_PATTERNS = buildPatterns(entityConfig.companyNames);
+  const units =
+    entityConfig.monetaryUnitLiterals.length > 0
+      ? entityConfig.monetaryUnitLiterals
+      : DEFAULT_MONETARY_UNITS;
+  VALUE_REGEX = buildMonetaryRegex(units);
+}
 
 function buildPatterns(
-  aliases: Record<string, string[]>
+  names: string[]
 ): Array<{ canonical: string; patterns: RegExp[] }> {
-  return Object.entries(aliases).map(([canonical, aliasList]) => ({
-    canonical,
-    patterns: aliasList.map(
-      (alias) => new RegExp(`\\b${escapeRegex(alias)}\\b`, 'i')
-    ),
+  return names.map((name) => ({
+    canonical: name,
+    patterns: [new RegExp(`\\b${escapeRegex(name)}\\b`, 'i')],
   }));
 }
 
@@ -53,7 +72,7 @@ function matchCanonicals(
     for (const re of regexes) {
       if (re.test(text)) {
         found.add(canonical);
-        break; // no need to test other aliases for the same canonical
+        break;
       }
     }
   }
@@ -65,18 +84,9 @@ function extractValues(text: string): string[] {
   const re = new RegExp(VALUE_REGEX.source, 'g');
   let match: RegExpExecArray | null;
   while ((match = re.exec(text)) !== null) {
-    // Normalize: "2,800 Cr" → "2800 Cr"
     const num = match[1].replace(/,/g, '');
-    const unit = normalizeUnit(match[2]);
+    const unit = match[2];
     values.push(`${num} ${unit}`);
   }
   return [...new Set(values)];
-}
-
-function normalizeUnit(unit: string): string {
-  const u = unit.toLowerCase().replace('.', '');
-  if (u === 'crore' || u === 'cr') return 'Cr';
-  if (u === 'lakh') return 'Lakh';
-  if (u === 'inr' || u === 'rs') return 'INR';
-  return unit;
 }

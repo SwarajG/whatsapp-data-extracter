@@ -1,6 +1,6 @@
 import { embedQuery } from '../indexer/embedder';
 import { searchByVector } from '../indexer/qdrantClient';
-import { searchBM25 } from './bm25Index';
+import { searchBM25ForChat } from './bm25Index';
 import { SearchQuery } from './queryParser';
 import { PAYLOAD_FIELDS } from '../indexer/schema';
 import { config } from '../config';
@@ -16,24 +16,25 @@ export interface RetrievedChunk {
 
 /**
  * Performs hybrid search combining vector similarity (α=0.7) and BM25 (α=0.3).
+ * chatId is mandatory for tenant isolation.
  *
  * Steps:
  * 1. Embed the query
  * 2. Build Qdrant metadata filter from detected entities/dates
- * 3. Vector search (top 20)
- * 4. BM25 search (top 20)
+ * 3. Vector search (top 20) — chatId filter applied inside searchByVector
+ * 4. BM25 search (top 20) — per-chatId LRU-cached index
  * 5. Normalize both score lists to [0,1]
  * 6. Fuse: 0.7 * vectorScore + 0.3 * bm25Score
  * 7. Sort and return top topK
  */
-export async function hybridSearch(query: SearchQuery): Promise<RetrievedChunk[]> {
+export async function hybridSearch(query: SearchQuery, chatId: string): Promise<RetrievedChunk[]> {
   const [queryEmbedding, bm25Results] = await Promise.all([
     embedQuery(query.rawText),
-    Promise.resolve(searchBM25(query.rawText, 20)),
+    searchBM25ForChat(query.rawText, chatId, 20),
   ]);
 
   const filter = buildQdrantFilter(query);
-  const vectorResults = await searchByVector(queryEmbedding, filter, 20);
+  const vectorResults = await searchByVector(queryEmbedding, chatId, filter, 20);
 
   // Build score maps: chunkId → raw score
   const vectorMap = new Map<string, { score: number; payload: Record<string, unknown> }>();
@@ -48,21 +49,6 @@ export async function hybridSearch(query: SearchQuery): Promise<RetrievedChunk[]
 
   // Union of all chunk IDs from both searches
   const allIds = new Set([...vectorMap.keys(), ...bm25Map.keys()]);
-
-  // Normalize helper
-  const normalize = (scores: number[]): Map<string, number> => {
-    const ids = [...allIds];
-    const rawScores = ids.map((id) => scores[ids.indexOf(id)] ?? 0);
-    const min = Math.min(...rawScores);
-    const max = Math.max(...rawScores);
-    const range = max - min;
-    const result = new Map<string, number>();
-    ids.forEach((id, i) => {
-      result.set(id, range === 0 ? 0 : (rawScores[i] - min) / range);
-    });
-    return result;
-  };
-
   const idList = [...allIds];
   const vectorScores = idList.map((id) => vectorMap.get(id)?.score ?? 0);
   const bm25Scores = idList.map((id) => bm25Map.get(id) ?? 0);
@@ -85,19 +71,14 @@ export async function hybridSearch(query: SearchQuery): Promise<RetrievedChunk[]
     };
   });
 
-  // Sort by fused score descending
+  // Sort by fused score descending, assign ranks, slice to topK
   fused.sort((a, b) => b.fusedScore - a.fusedScore);
-
-  // Assign ranks and slice to topK
   return fused.slice(0, query.topK).map((r, i) => ({ ...r, rank: i + 1 }));
-
-  // Suppress unused warning for normalize
-  void normalize;
 }
 
 function normalizeScores(ids: string[], scores: number[]): Map<string, number> {
-  const min = Math.min(...scores, 0);
-  const max = Math.max(...scores, 0);
+  const min = scores.reduce((m, v) => Math.min(m, v), 0);
+  const max = scores.reduce((m, v) => Math.max(m, v), 0);
   const range = max - min;
   const result = new Map<string, number>();
   ids.forEach((id, i) => {
@@ -107,8 +88,9 @@ function normalizeScores(ids: string[], scores: number[]): Map<string, number> {
 }
 
 /**
- * Builds a Qdrant filter object from query entities and date range.
- * Returns undefined (no filter) if no constraints were detected.
+ * Builds a Qdrant filter object from query entities, date range, and sender filter.
+ * Returns undefined (no additional filter) if no constraints were detected.
+ * chatId is always applied separately by searchByVector.
  */
 function buildQdrantFilter(query: SearchQuery): object | undefined {
   const must: object[] = [];
@@ -134,21 +116,24 @@ function buildQdrantFilter(query: SearchQuery): object | undefined {
     });
   }
 
+  if (query.filterSender) {
+    must.push({
+      key: PAYLOAD_FIELDS.senders,
+      match: { any: [query.filterSender] },
+    });
+  }
+
   if (query.dateFrom !== null) {
     must.push({
       key: PAYLOAD_FIELDS.startTs,
-      range: {
-        gte: query.dateFrom.getTime(),
-      },
+      range: { gte: query.dateFrom.getTime() },
     });
   }
 
   if (query.dateTo !== null) {
     must.push({
       key: PAYLOAD_FIELDS.endTs,
-      range: {
-        lte: query.dateTo.getTime(),
-      },
+      range: { lte: query.dateTo.getTime() },
     });
   }
 

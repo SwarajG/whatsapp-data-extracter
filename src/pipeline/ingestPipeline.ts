@@ -2,20 +2,17 @@ import * as path from 'path';
 import { parseFile, detectDateFormat } from '../parser/whatsappParser';
 import { cleanMessages } from '../parser/cleaner';
 import { createChunks } from '../chunker/timeWindowChunker';
-import { extractEntities } from '../extractor/entityExtractor';
-import { tagTopics } from '../extractor/topicTagger';
-import { createCollection, upsertChunks } from '../indexer/qdrantClient';
+import { extractEntities, initExtractor } from '../extractor/entityExtractor';
+import { tagTopics, initTopicTagger } from '../extractor/topicTagger';
+import { discoverEntities, ChatEntityConfig } from '../extractor/entityDiscovery';
+import { assignTopicThreads } from '../chunker/topicThreadAssigner';
+import { createCollection, upsertChunks, chatIdFromSourceFile } from '../indexer/qdrantClient';
 import { embedTexts } from '../indexer/embedder';
-import { buildBM25Index } from '../retriever/bm25Index';
+import { buildBM25IndexForChat } from '../retriever/bm25Index';
 import { Chunk } from '../chunker/types';
+import { IngestResult } from './types';
 
-export interface IngestResult {
-  sourceFile: string;
-  messagesParsed: number;
-  systemMessagesRemoved: number;
-  chunksCreated: number;
-  processingTimeMs: number;
-}
+export { IngestResult };
 
 /**
  * Full ingest pipeline:
@@ -23,20 +20,29 @@ export interface IngestResult {
  */
 export async function runIngest(
   filepath: string,
-  sourceFileName?: string
+  sourceFileName?: string,
+  onProgress?: (phase: string, progress: number) => void,
+  userContext?: Partial<ChatEntityConfig>
 ): Promise<IngestResult> {
   const startTime = Date.now();
   const fileName = sourceFileName ?? path.basename(filepath);
+  const chatId = chatIdFromSourceFile(fileName);
 
-  console.log(`\n[Ingest] Starting: ${fileName}`);
+  const progress = (phase: string, pct: number) => {
+    if (onProgress) onProgress(phase, pct);
+  };
+
+  console.log(`\n[Ingest] Starting: ${fileName} (chatId: ${chatId})`);
 
   // 1. Parse
+  progress('PARSING', 5);
   console.log('[Ingest] Parsing file...');
   const rawMessages = parseFile(filepath);
   const dateFormat = detectDateFormat(rawMessages);
   console.log(`[Ingest] Parsed ${rawMessages.length} raw messages (format: ${dateFormat})`);
 
   // 2. Clean
+  progress('CHUNKING', 15);
   console.log('[Ingest] Cleaning messages...');
   const cleaned = cleanMessages(rawMessages, dateFormat);
   const systemCount = cleaned.filter((m) => m.messageType === 'system').length;
@@ -46,7 +52,6 @@ export async function runIngest(
   );
 
   // 3. Chunk
-  console.log('[Ingest] Chunking...');
   const chunks = createChunks(nonSystem, fileName);
   console.log(`[Ingest] Created ${chunks.length} chunks`);
 
@@ -54,6 +59,7 @@ export async function runIngest(
     console.warn('[Ingest] No chunks created — check chat format and message count.');
     return {
       sourceFile: fileName,
+      chatId,
       messagesParsed: cleaned.length,
       systemMessagesRemoved: systemCount,
       chunksCreated: 0,
@@ -61,33 +67,48 @@ export async function runIngest(
     };
   }
 
-  // 4. Extract entities + topics
-  console.log('[Ingest] Extracting entities and topics...');
+  // 4. Auto-discover entities (LLM call on a sample of chunks)
+  progress('ENTITY_DISCOVERY', 30);
+  console.log('[Ingest] Discovering entities...');
+  const entityConfig = await discoverEntities(chunks, chatId, userContext);
+  initExtractor(entityConfig);
+  initTopicTagger(entityConfig.topics);
+
   enrichChunks(chunks);
+
+  // 4b. Assign topic threads
+  progress('TOPIC_THREADING', 40);
+  console.log('[Ingest] Assigning topic threads...');
+  assignTopicThreads(chunks, entityConfig);
 
   // 5. Ensure collection exists
   await createCollection();
 
   // 6. Embed
+  progress('EMBEDDING', 50);
   console.log('[Ingest] Generating embeddings...');
   const texts = chunks.map((c) => c.text);
   const embeddings = await embedTexts(texts);
   console.log(`[Ingest] Generated ${embeddings.length} embeddings`);
 
   // 7. Upsert to Qdrant
+  progress('INDEXING', 75);
   console.log('[Ingest] Upserting to Qdrant...');
-  await upsertChunks(chunks, embeddings);
+  await upsertChunks(chunks, embeddings, chatId);
   console.log(`[Ingest] Upserted ${chunks.length} chunks`);
 
-  // 8. Rebuild BM25 index
+  // 8. Rebuild BM25 index for this chatId
+  progress('BM25_BUILD', 90);
   console.log('[Ingest] Rebuilding BM25 index...');
-  await buildBM25Index();
+  await buildBM25IndexForChat(chatId);
 
+  progress('COMPLETE', 100);
   const processingTimeMs = Date.now() - startTime;
   console.log(`[Ingest] Done in ${processingTimeMs}ms\n`);
 
   return {
     sourceFile: fileName,
+    chatId,
     messagesParsed: cleaned.length,
     systemMessagesRemoved: systemCount,
     chunksCreated: chunks.length,
