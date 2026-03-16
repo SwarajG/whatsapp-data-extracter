@@ -79,6 +79,13 @@ export type IngestPhase =
 
 export type IngestFormat = 'txt' | 'zip';
 
+export interface MediaProgress {
+  total: number;
+  completed: number;
+  failed: number;
+  currentFile?: string;
+}
+
 export interface MediaStats {
   totalMediaFiles: number;
   parsed: number;
@@ -96,6 +103,7 @@ export interface IngestJob {
   progress: number;
   result?: IngestResult;
   error?: string;
+  mediaProgress?: MediaProgress;
   createdAt: number;
   updatedAt: number;
 }

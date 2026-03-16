@@ -8,27 +8,44 @@ import { config } from '../config';
 import type { MediaParseResult, MediaParseOutcome } from './mediaTypes';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const pdfjsLib = require('pdfjs-dist/legacy/build/pdf.js');
+const pdfjsLib = require('pdfjs-dist/legacy/build/pdf.mjs');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const turndownPluginGfm = require('turndown-plugin-gfm');
+
+// Suppress noisy pdfjs warnings (e.g. "TT: undefined function: 32")
+if (typeof pdfjsLib.setVerbosityLevel === 'function') {
+  pdfjsLib.setVerbosityLevel(0); // ERRORS only
+}
 
 // ── PDF Parser ──────────────────────────────────────────────────────────────
 
 export async function parsePdf(filePath: string): Promise<MediaParseOutcome> {
   const fileName = path.basename(filePath);
   try {
+    // Skip very large PDFs (likely scanned engineering drawings)
+    const fileSize = fs.statSync(filePath).size;
+    const maxSizeBytes = config.maxPdfSizeMb * 1024 * 1024;
+    if (fileSize > maxSizeBytes) {
+      console.warn(`[MediaParser] PDF ${fileName} too large (${(fileSize / 1024 / 1024).toFixed(1)}MB > ${config.maxPdfSizeMb}MB), skipping`);
+      return { ok: false, error: { filePath, fileName, error: `PDF too large (${(fileSize / 1024 / 1024).toFixed(0)}MB)` } };
+    }
+
     const data = new Uint8Array(fs.readFileSync(filePath));
     const doc = await pdfjsLib.getDocument({
       data,
       disableAutoFetch: true,
       disableStream: true,
+      standardFontDataUrl: path.join(__dirname, '../../node_modules/pdfjs-dist/standard_fonts/'),
     }).promise;
 
-    const maxPages = 50;
-    const totalPages = Math.min(doc.numPages, maxPages);
+    const maxPages = config.maxPdfPages;
     if (doc.numPages > maxPages) {
-      console.warn(`[MediaParser] PDF ${fileName} has ${doc.numPages} pages, processing first ${maxPages}`);
+      console.warn(`[MediaParser] PDF ${fileName} has ${doc.numPages} pages (limit: ${maxPages}), skipping`);
+      await doc.cleanup();
+      await doc.destroy();
+      return { ok: false, error: { filePath, fileName, error: `PDF too many pages (${doc.numPages} > ${maxPages})` } };
     }
+    const totalPages = doc.numPages;
 
     const results: MediaParseResult[] = [];
 
@@ -126,7 +143,7 @@ export async function parseDocx(filePath: string): Promise<MediaParseOutcome> {
     const result = await mammoth.convertToHtml({ buffer });
 
     for (const msg of result.messages) {
-      if (msg.type === 'warning') {
+      if (msg.type === 'warning' && !msg.message.includes('Unrecognised paragraph style')) {
         console.warn(`[MediaParser] mammoth warning for ${fileName}: ${msg.message}`);
       }
     }
@@ -376,4 +393,9 @@ export async function parseMediaFile(filePath: string): Promise<MediaParseOutcom
     default:
       return { ok: false, error: { filePath, fileName: path.basename(filePath), error: `Unsupported file type: ${ext}` } };
   }
+}
+
+/** Check if a file extension is a parseable type (case-insensitive) */
+export function isParseableExtension(ext: string): boolean {
+  return ['.pdf', '.docx', '.xlsx', '.xls', '.jpg', '.jpeg', '.png', '.webp'].includes(ext.toLowerCase());
 }

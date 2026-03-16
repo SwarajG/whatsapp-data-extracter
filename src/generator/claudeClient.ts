@@ -92,6 +92,60 @@ const RESPOND_TOOL: Anthropic.Tool = {
 };
 
 /**
+ * Strips XML-style <parameter name="..."> leakage that claude-sonnet-4-6 occasionally
+ * injects into string fields of tool_use output. Also coerces current_state back to an
+ * object if the model serialized it as a string.
+ */
+function sanitizeToolInput(input: unknown): unknown {
+  if (typeof input !== 'object' || input === null) return input;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const obj = { ...(input as Record<string, unknown>) };
+
+  // Strip leading <parameter name="..."> tag from any string value
+  const paramTagRe = /^\s*<parameter name="[^"]*">\s*/;
+  for (const key of Object.keys(obj)) {
+    if (typeof obj[key] === 'string') {
+      obj[key] = (obj[key] as string).replace(paramTagRe, '').trim();
+    }
+  }
+
+  // Coerce current_state if it came back as a string (model placed phase value there)
+  if (typeof obj['current_state'] === 'string') {
+    const phaseText = (obj['current_state'] as string).replace(paramTagRe, '').trim();
+    obj['current_state'] = {
+      phase: phaseText || null,
+      last_updated: typeof obj['last_updated'] === 'string' ? obj['last_updated'] : null,
+      key_facts: Array.isArray(obj['key_facts']) ? obj['key_facts'] : [],
+    };
+    // Remove stray top-level fields that were meant to be inside current_state
+    delete obj['last_updated'];
+    delete obj['key_facts'];
+  } else if (typeof obj['current_state'] === 'object' && obj['current_state'] !== null) {
+    // Sanitize nested strings inside current_state too
+    const cs = obj['current_state'] as Record<string, unknown>;
+    for (const key of Object.keys(cs)) {
+      if (typeof cs[key] === 'string') {
+        cs[key] = (cs[key] as string).replace(paramTagRe, '').trim();
+      }
+    }
+  }
+
+  // Coerce market_context if it came back as a string
+  if (typeof obj['market_context'] === 'string') {
+    obj['market_context'] = { sourced_from: 'chat_only', points: [] };
+  } else if (typeof obj['market_context'] === 'object' && obj['market_context'] !== null) {
+    const mc = obj['market_context'] as Record<string, unknown>;
+    for (const key of Object.keys(mc)) {
+      if (typeof mc[key] === 'string') {
+        mc[key] = (mc[key] as string).replace(paramTagRe, '').trim();
+      }
+    }
+  }
+
+  return obj;
+}
+
+/**
  * Sends a prompt to Claude using tool_use with tool_choice: forced.
  * This guarantees a structured response — Claude cannot decide to explain instead of respond.
  */
@@ -125,10 +179,12 @@ export async function generateAnswer(
       return fallbackResponse(query, chatId, 'No tool_use block in Claude response', sourceChunkIds);
     }
 
-    const result = LLMResponseSchema.safeParse(toolUse.input);
+    const sanitized = sanitizeToolInput(toolUse.input);
+    const result = LLMResponseSchema.safeParse(sanitized);
 
     if (!result.success) {
       console.error('[Claude] Schema validation errors:', result.error.issues);
+      console.error('[Claude] Raw tool input:', JSON.stringify(toolUse.input).slice(0, 500));
       return fallbackResponse(query, chatId, JSON.stringify(toolUse.input), sourceChunkIds);
     }
 

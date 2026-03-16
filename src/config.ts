@@ -70,12 +70,15 @@ export const config = {
   discoveryModel: optionalEnv('DISCOVERY_MODEL', 'claude-haiku-4-5-20251001'),
 
   // Media Parsing
-  maxUnzipSizeMb: optionalEnvInt('MAX_UNZIP_SIZE_MB', 500),
+  maxUploadSizeMb: optionalEnvInt('MAX_UPLOAD_SIZE_MB', 2048),
+  maxUnzipSizeMb: optionalEnvInt('MAX_UNZIP_SIZE_MB', 4096),
   maxMediaFiles: optionalEnvInt('MAX_MEDIA_FILES', 1000),
   maxVisionCallsPerIngest: optionalEnvInt('MAX_VISION_CALLS_PER_INGEST', 20),
   mediaInlineThresholdWords: optionalEnvInt('MEDIA_INLINE_THRESHOLD_WORDS', 300),
   mediaConcurrencyText: optionalEnvInt('MEDIA_CONCURRENCY_TEXT', 5),
   mediaConcurrencyImage: optionalEnvInt('MEDIA_CONCURRENCY_IMAGE', 2),
+  maxPdfSizeMb: optionalEnvInt('MAX_PDF_SIZE_MB', 20),
+  maxPdfPages: optionalEnvInt('MAX_PDF_PAGES', 30),
 
   // Paths
   dataDir: path.resolve(process.cwd(), 'data'),

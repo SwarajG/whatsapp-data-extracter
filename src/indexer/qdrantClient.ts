@@ -76,6 +76,12 @@ export async function createCollection(): Promise<void> {
 /**
  * Upserts chunks into Qdrant. Chunks are processed in batches of 50.
  */
+/** Strip lone UTF-16 surrogates that break JSON serialization */
+function sanitizeString(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+}
+
 export async function upsertChunks(
   chunks: Chunk[],
   embeddings: number[][],
@@ -118,12 +124,12 @@ export async function upsertChunks(
         [PAYLOAD_FIELDS.sourceType]: chunk.metadata.sourceType,
         [PAYLOAD_FIELDS.extractedFrom]: chunk.metadata.extractedFrom,
         [PAYLOAD_FIELDS.extractionConfidence]: chunk.metadata.extractionConfidence,
-        [PAYLOAD_FIELDS.text]: chunk.text,
+        [PAYLOAD_FIELDS.text]: sanitizeString(chunk.text),
         messages: chunk.messages.map((m) => ({
           messageId: m.messageId,
           timestamp: m.timestamp.toISOString(),
-          sender: m.sender,
-          content: m.content,
+          sender: sanitizeString(m.sender),
+          content: sanitizeString(m.content),
           messageType: m.messageType,
         })),
       },

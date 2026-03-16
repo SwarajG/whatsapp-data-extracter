@@ -1,6 +1,6 @@
 import { DragEvent, ChangeEvent, useState } from 'react';
 import { uploadFile } from '../api';
-import { IngestJob, IngestResult } from '../types';
+import { IngestJob, IngestResult, MediaProgress } from '../types';
 import './FileUpload.css';
 
 const PHASE_LABELS: Record<string, string> = {
@@ -30,6 +30,7 @@ export function FileUpload({ onChatIdChange }: FileUploadProps) {
   const [progress, setProgress] = useState(0);
   const [result, setResult] = useState<IngestResult | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
+  const [mediaProgress, setMediaProgress] = useState<MediaProgress | null>(null);
 
   async function handleFile(file: File) {
     if (!file.name.endsWith('.txt') && !file.name.endsWith('.zip')) {
@@ -42,10 +43,12 @@ export function FileUpload({ onChatIdChange }: FileUploadProps) {
     setErrorMsg('');
     setPhase('PENDING');
     setProgress(0);
+    setMediaProgress(null);
     try {
       const job = await uploadFile(file, (j: IngestJob) => {
         setPhase(j.status);
         setProgress(j.progress);
+        setMediaProgress(j.mediaProgress ?? null);
       });
       setResult(job.result ?? null);
       setStatus('success');
@@ -80,12 +83,14 @@ export function FileUpload({ onChatIdChange }: FileUploadProps) {
         <input type="file" accept=".txt,.zip" onChange={onChange} />
         <div className="file-upload-icon">📁</div>
         <p><strong>Drag & drop</strong> your WhatsApp export here</p>
-        <p>or click to browse · .txt or .zip · max 50 MB</p>
+        <p>or click to browse · .txt or .zip · max 2 GB</p>
       </div>
 
       {status === 'loading' && (
         <div className="upload-status loading">
-          {PHASE_LABELS[phase] ?? phase}
+          {phase === 'MEDIA_EXTRACTION' && mediaProgress
+            ? `Processing media: ${mediaProgress.completed}/${mediaProgress.total} files${mediaProgress.failed > 0 ? ` (${mediaProgress.failed} failed)` : ''}`
+            : (PHASE_LABELS[phase] ?? phase)}
           {progress > 0 && progress < 100 && <span> ({progress}%)</span>}
         </div>
       )}

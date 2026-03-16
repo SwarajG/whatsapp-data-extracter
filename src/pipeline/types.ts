@@ -16,6 +16,13 @@ export type IngestPhase =
 /** Whether the ingest source is a plain .txt or a .zip with media */
 export type IngestFormat = 'txt' | 'zip';
 
+export interface MediaProgress {
+  total: number;
+  completed: number;
+  failed: number;
+  currentFile?: string;
+}
+
 export interface MediaStats {
   totalMediaFiles: number;
   parsed: number;
@@ -44,6 +51,7 @@ export interface IngestJob {
   progress: number;     // 0–100
   result?: IngestResult;
   error?: string;
+  mediaProgress?: MediaProgress;
   createdAt: number;
   updatedAt: number;
 }

@@ -15,7 +15,7 @@ import { parseMediaFile } from '../parser/mediaParser';
 import { linkMediaToMessages, injectAndCreateSynthetic } from '../parser/mediaLinker';
 import { Chunk } from '../chunker/types';
 import { config } from '../config';
-import { IngestResult, IngestFormat, MediaStats } from './types';
+import { IngestResult, IngestFormat, MediaStats, MediaProgress } from './types';
 import type { MediaParseResult, MediaParseError } from '../parser/mediaTypes';
 
 export { IngestResult };
@@ -33,7 +33,7 @@ export interface MediaIngestContext {
 export async function runIngest(
   filepath: string,
   sourceFileName?: string,
-  onProgress?: (phase: string, progress: number) => void,
+  onProgress?: (phase: string, progress: number, mediaProgress?: MediaProgress) => void,
   mediaContext?: MediaIngestContext
 ): Promise<IngestResult> {
   const startTime = Date.now();
@@ -41,8 +41,8 @@ export async function runIngest(
   const chatId = chatIdFromSourceFile(fileName);
   const format = mediaContext?.format ?? 'txt';
 
-  const progress = (phase: string, pct: number) => {
-    if (onProgress) onProgress(phase, pct);
+  const progress = (phase: string, pct: number, mediaProgress?: MediaProgress) => {
+    if (onProgress) onProgress(phase, pct, mediaProgress);
   };
 
   console.log(`\n[Ingest] Starting: ${fileName} (chatId: ${chatId}, format: ${format})`);
@@ -165,11 +165,25 @@ interface MediaExtractionResult {
 async function extractAndLinkMedia(
   messages: CleanMessage[],
   mediaFiles: string[],
-  progress: (phase: string, pct: number) => void,
+  progress: (phase: string, pct: number, mediaProgress?: MediaProgress) => void,
 ): Promise<MediaExtractionResult> {
   // Phase: Extract content from media files
-  progress('MEDIA_EXTRACTION', 15);
-  console.log(`[Ingest] Extracting content from ${mediaFiles.length} media files...`);
+  const totalFiles = mediaFiles.length;
+  let completedFiles = 0;
+  let failedFiles = 0;
+
+  const reportMediaProgress = (currentFile?: string) => {
+    const pct = Math.round(15 + (completedFiles / Math.max(totalFiles, 1)) * 10); // 15–25%
+    progress('MEDIA_EXTRACTION', pct, {
+      total: totalFiles,
+      completed: completedFiles,
+      failed: failedFiles,
+      currentFile,
+    });
+  };
+
+  reportMediaProgress();
+  console.log(`[Ingest] Extracting content from ${totalFiles} media files...`);
 
   const allResults: MediaParseResult[] = [];
   const allErrors: MediaParseError[] = [];
@@ -183,30 +197,43 @@ async function extractAndLinkMedia(
   // Parse text documents (concurrency: 5)
   const textLimit = pLimit(config.mediaConcurrencyText);
   const textPromises = textFiles.map((f) => textLimit(async () => {
+    const fileName = path.basename(f);
+    reportMediaProgress(fileName);
     const outcome = await parseMediaFile(f);
+    completedFiles++;
     if (outcome.ok) {
       allResults.push(...outcome.results);
     } else {
+      failedFiles++;
       allErrors.push(outcome.error);
       console.warn(`[Ingest] Media parse failed: ${outcome.error.fileName} — ${outcome.error.error}`);
     }
+    reportMediaProgress();
   }));
 
   // Parse images (concurrency: 2, capped by vision call limit)
   const imageLimit = pLimit(config.mediaConcurrencyImage);
   const imagePromises = imageFiles.map((f) => imageLimit(async () => {
+    const fileName = path.basename(f);
     if (visionCallsUsed >= config.maxVisionCallsPerIngest) {
-      allErrors.push({ filePath: f, fileName: path.basename(f), error: 'Vision call limit reached' });
+      completedFiles++;
+      failedFiles++;
+      allErrors.push({ filePath: f, fileName, error: 'Vision call limit reached' });
+      reportMediaProgress();
       return;
     }
     visionCallsUsed++;
+    reportMediaProgress(fileName);
     const outcome = await parseMediaFile(f);
+    completedFiles++;
     if (outcome.ok) {
       allResults.push(...outcome.results);
     } else {
+      failedFiles++;
       allErrors.push(outcome.error);
       console.warn(`[Ingest] Media parse failed: ${outcome.error.fileName} — ${outcome.error.error}`);
     }
+    reportMediaProgress();
   }));
 
   await Promise.allSettled([...textPromises, ...imagePromises]);

@@ -1,4 +1,5 @@
 import express from 'express';
+import { createServer } from 'http';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import { config } from './config';
@@ -8,6 +9,7 @@ import { router as queryRouter } from './routes/query';
 import { router as chatsRouter } from './routes/chats';
 import { warmBM25Cache } from './retriever/bm25Index';
 import { createCollection, getChunkCount, ensurePayloadIndexes } from './indexer/qdrantClient';
+import { initWebSocket } from './ws';
 
 const app = express();
 
@@ -20,7 +22,8 @@ const queryLimiter = rateLimit({ windowMs: 60 * 1000, max: 20, standardHeaders: 
 const ingestLimiter = rateLimit({ windowMs: 60 * 1000, max: 5, standardHeaders: true, legacyHeaders: false });
 
 app.use('/api/v1/query', queryLimiter);
-app.use('/api/v1/ingest', ingestLimiter);
+// Only rate-limit POST /ingest (uploads), not GET /ingest/:jobId (polling)
+app.post('/api/v1/ingest', ingestLimiter);
 
 // Tighter body limit on query route (prevents oversized prompt injection)
 app.use('/api/v1/query', express.json({ limit: '16kb' }));
@@ -64,12 +67,15 @@ async function startup(): Promise<void> {
     console.log('No data indexed yet. Ingest a WhatsApp export to get started.');
   }
 
-  app.listen(config.port, () => {
+  const server = createServer(app);
+  initWebSocket(server);
+
+  server.listen(config.port, () => {
     console.log(`\nServer running at http://localhost:${config.port}`);
+    console.log(`  WS   ws://localhost:${config.port}/ws`);
     console.log(`  GET  http://localhost:${config.port}/api/v1/health`);
     console.log(`  GET  http://localhost:${config.port}/api/v1/chats`);
     console.log(`  POST http://localhost:${config.port}/api/v1/ingest  (field: "file")`);
-    console.log(`  GET  http://localhost:${config.port}/api/v1/ingest/:jobId`);
     console.log(`  POST http://localhost:${config.port}/api/v1/query   (body: { query, chatId })`);
     console.log('');
   });

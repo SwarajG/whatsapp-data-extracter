@@ -7,7 +7,8 @@ import { config } from '../config';
 import { runIngest } from '../pipeline/ingestPipeline';
 import { chatIdFromSourceFile } from '../indexer/qdrantClient';
 import { extractZip, cleanupTempDir } from '../parser/zipExtractor';
-import type { IngestJob, IngestPhase, IngestFormat } from '../pipeline/types';
+import type { IngestJob, IngestPhase, IngestFormat, MediaProgress } from '../pipeline/types';
+import { broadcastJobUpdate } from '../ws';
 
 export const router = Router();
 
@@ -46,7 +47,7 @@ const upload = multer({
     }
     cb(null, true);
   },
-  limits: { fileSize: 200 * 1024 * 1024 }, // 200 MB max (ZIPs with media can be large)
+  limits: { fileSize: config.maxUploadSizeMb * 1024 * 1024 },
 });
 
 /**
@@ -82,9 +83,13 @@ router.post('/ingest', upload.single('file'), (req: Request, res: Response) => {
   res.status(202).json({ jobId, chatId });
 
   setImmediate(async () => {
-    const updateJob = (phase: IngestPhase, progress: number) => {
+    const updateJob = (phase: IngestPhase, progress: number, mediaProgress?: MediaProgress) => {
       const j = jobs.get(jobId);
-      if (j) { j.status = phase; j.progress = progress; j.updatedAt = Date.now(); }
+      if (j) {
+        j.status = phase; j.progress = progress; j.updatedAt = Date.now();
+        j.mediaProgress = mediaProgress;
+        broadcastJobUpdate(j);
+      }
     };
 
     let tempDir: string | null = null;
@@ -106,7 +111,7 @@ router.post('/ingest', upload.single('file'), (req: Request, res: Response) => {
         const result = await runIngest(
           extraction.chatFilePath,
           innerTxtName,
-          (phase, progress) => updateJob(phase as IngestPhase, progress),
+          (phase, progress, mediaProgress) => updateJob(phase as IngestPhase, progress, mediaProgress),
           { format: 'zip' as IngestFormat, mediaFiles: extraction.mediaFiles },
         );
 
@@ -116,6 +121,7 @@ router.post('/ingest', upload.single('file'), (req: Request, res: Response) => {
           jFinal.progress = 100;
           jFinal.result = result;
           jFinal.updatedAt = Date.now();
+          broadcastJobUpdate(jFinal);
         }
       } else {
         // Plain .txt — existing flow
@@ -124,7 +130,10 @@ router.post('/ingest', upload.single('file'), (req: Request, res: Response) => {
         });
 
         const j = jobs.get(jobId);
-        if (j) { j.status = 'COMPLETE'; j.progress = 100; j.result = result; j.updatedAt = Date.now(); }
+        if (j) {
+          j.status = 'COMPLETE'; j.progress = 100; j.result = result; j.updatedAt = Date.now();
+          broadcastJobUpdate(j);
+        }
       }
     } catch (err: unknown) {
       console.error('[Ingest job] Error:', err);
@@ -133,6 +142,7 @@ router.post('/ingest', upload.single('file'), (req: Request, res: Response) => {
         j.status = 'FAILED';
         j.error = err instanceof Error ? err.message : 'Ingest failed';
         j.updatedAt = Date.now();
+        broadcastJobUpdate(j);
       }
     } finally {
       if (tempDir) cleanupTempDir(tempDir);

@@ -14,15 +14,10 @@ export interface ZipExtractionResult {
   tempDir: string;
 }
 
-/** File extensions we parse for content */
+/** File extensions we extract and parse for content (allowlist) */
 const PARSEABLE_EXTENSIONS = new Set([
   '.pdf', '.docx', '.xlsx', '.xls',
   '.jpg', '.jpeg', '.png', '.webp',
-]);
-
-/** File extensions to always skip */
-const SKIP_EXTENSIONS = new Set([
-  '.vcf', '.opus', '.mp3', '.ogg', '.mp4', '.3gp', '.nomedia',
 ]);
 
 /** Magic bytes for supported file types */
@@ -72,6 +67,7 @@ export function extractZip(zipPath: string): Promise<ZipExtractionResult> {
     let chatFilePath: string | null = null;
     const mediaFiles: string[] = [];
     let fileCount = 0;
+    let skippedCount = 0;
 
     yauzl.open(zipPath, { lazyEntries: true, validateEntrySizes: true }, (err, zipfile) => {
       if (err) {
@@ -113,15 +109,12 @@ export function extractZip(zipPath: string): Promise<ZipExtractionResult> {
           return zipfile.readEntry();
         }
 
-        // Determine if this is the chat .txt, a parseable media file, or skip
+        // Determine if this is the chat .txt or a parseable media file — skip everything else silently
         const isTxt = ext === '.txt';
         const isParseable = PARSEABLE_EXTENSIONS.has(ext);
-        const isSkippable = SKIP_EXTENSIONS.has(ext);
 
         if (!isTxt && !isParseable) {
-          if (!isSkippable) {
-            console.log(`[ZIP] Skipping unsupported file: ${baseName}`);
-          }
+          skippedCount++;
           return zipfile.readEntry();
         }
 
@@ -197,6 +190,7 @@ export function extractZip(zipPath: string): Promise<ZipExtractionResult> {
           cleanupOnError(tempDir);
           return reject(new Error('No .txt chat file found in ZIP'));
         }
+        console.log(`[ZIP] Extracted ${mediaFiles.length} media files, skipped ${skippedCount} unsupported files`);
         resolve({ chatFilePath, mediaFiles, tempDir });
       });
 
