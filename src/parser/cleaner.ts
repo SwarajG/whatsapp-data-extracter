@@ -1,5 +1,6 @@
 import { RawMessage, CleanMessage, MessageType } from './types';
 import { detectDateFormat, parseTimestamp } from './whatsappParser';
+import { isMediaOmitted } from './mediaLinker';
 
 // Unicode direction markers to strip from sender names
 const UNICODE_MARKERS = /[\u200e\u200f\u202a\u202b\u202c\u202d\u202e]/g;
@@ -174,8 +175,8 @@ function classifyContent(
     return { messageType: 'deleted', content: trimmed, isDeleted: true, isEdited: false };
   }
 
-  // Media omitted
-  if (trimmed === '<Media omitted>' || trimmed === 'image omitted' || trimmed === 'video omitted' || trimmed === 'audio omitted' || trimmed === 'document omitted' || trimmed === 'sticker omitted' || trimmed === 'GIF omitted') {
+  // Media omitted (supports localized variants)
+  if (isMediaOmitted(trimmed)) {
     return { messageType: 'media_omitted', content: trimmed, isDeleted: false, isEdited: false };
   }
 

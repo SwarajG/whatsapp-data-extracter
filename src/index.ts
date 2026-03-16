@@ -7,7 +7,7 @@ import { router as ingestRouter } from './routes/ingest';
 import { router as queryRouter } from './routes/query';
 import { router as chatsRouter } from './routes/chats';
 import { warmBM25Cache } from './retriever/bm25Index';
-import { createCollection, getChunkCount } from './indexer/qdrantClient';
+import { createCollection, getChunkCount, ensurePayloadIndexes } from './indexer/qdrantClient';
 
 const app = express();
 
@@ -46,9 +46,10 @@ app.use((err: Error, _req: express.Request, res: express.Response, _next: expres
 async function startup(): Promise<void> {
   console.log('Starting WhatsApp Chat RAG API...');
 
-  // Ensure Qdrant collection exists
+  // Ensure Qdrant collection + payload indexes exist
   try {
     await createCollection();
+    await ensurePayloadIndexes();
   } catch (err) {
     console.error('Qdrant connection failed. Is Docker running?', err);
     console.error('Start Qdrant with: docker compose up -d qdrant');

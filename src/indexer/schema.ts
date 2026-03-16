@@ -32,4 +32,8 @@ export const PAYLOAD_FIELDS = {
   text: 'text',            // full chunk text — used for BM25 fallback
   startTs: 'startTs',      // Unix timestamp (ms) for numeric range filtering
   endTs: 'endTs',
+  // Media parsing fields
+  sourceType: 'sourceType',              // 'chat' | 'document' | 'image'
+  extractedFrom: 'extractedFrom',        // original media filename
+  extractionConfidence: 'extractionConfidence', // 0-1 quality score
 } as const;

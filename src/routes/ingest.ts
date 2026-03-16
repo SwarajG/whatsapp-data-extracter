@@ -6,7 +6,8 @@ import { randomUUID } from 'crypto';
 import { config } from '../config';
 import { runIngest } from '../pipeline/ingestPipeline';
 import { chatIdFromSourceFile } from '../indexer/qdrantClient';
-import type { IngestJob, IngestPhase } from '../pipeline/types';
+import { extractZip, cleanupTempDir } from '../parser/zipExtractor';
+import type { IngestJob, IngestPhase, IngestFormat } from '../pipeline/types';
 
 export const router = Router();
 
@@ -39,17 +40,18 @@ const storage = multer.diskStorage({
 const upload = multer({
   storage,
   fileFilter: (_req, file, cb) => {
-    if (!file.originalname.endsWith('.txt')) {
-      return cb(new Error('Only .txt WhatsApp export files are accepted'));
+    const name = file.originalname.toLowerCase();
+    if (!name.endsWith('.txt') && !name.endsWith('.zip')) {
+      return cb(new Error('Only .txt or .zip WhatsApp export files are accepted'));
     }
     cb(null, true);
   },
-  limits: { fileSize: 50 * 1024 * 1024 }, // 50 MB max
+  limits: { fileSize: 200 * 1024 * 1024 }, // 200 MB max (ZIPs with media can be large)
 });
 
 /**
  * POST /ingest
- * Accepts a WhatsApp .txt file and optional JSON context.
+ * Accepts a WhatsApp .txt or .zip file.
  * Returns immediately with { jobId, chatId } — use GET /ingest/:jobId to poll.
  */
 router.post('/ingest', upload.single('file'), (req: Request, res: Response) => {
@@ -59,9 +61,12 @@ router.post('/ingest', upload.single('file'), (req: Request, res: Response) => {
   }
 
   const jobId = randomUUID();
-  const chatId = chatIdFromSourceFile(req.file.originalname);
   const filePath = req.file.path;
   const originalName = req.file.originalname;
+  const isZip = originalName.toLowerCase().endsWith('.zip');
+
+  // For .txt, chatId is known immediately. For .zip, it's derived after extraction.
+  const chatId = isZip ? `pending-${jobId}` : chatIdFromSourceFile(originalName);
 
   const job: IngestJob = {
     jobId,
@@ -74,31 +79,64 @@ router.post('/ingest', upload.single('file'), (req: Request, res: Response) => {
   };
   jobs.set(jobId, job);
 
-  // Return immediately — process asynchronously after response flush
   res.status(202).json({ jobId, chatId });
 
-  setImmediate(() => {
+  setImmediate(async () => {
     const updateJob = (phase: IngestPhase, progress: number) => {
       const j = jobs.get(jobId);
       if (j) { j.status = phase; j.progress = progress; j.updatedAt = Date.now(); }
     };
 
-    runIngest(filePath, originalName, (phase, progress) => {
-      updateJob(phase as IngestPhase, progress);
-    })
-      .then((result) => {
+    let tempDir: string | null = null;
+
+    try {
+      if (isZip) {
+        // Phase: Extract ZIP
+        updateJob('EXTRACTING_ZIP', 5);
+        const extraction = await extractZip(filePath);
+        tempDir = extraction.tempDir;
+
+        // Derive chatId from the inner .txt file
+        const innerTxtName = path.basename(extraction.chatFilePath);
+        const realChatId = chatIdFromSourceFile(innerTxtName);
+        const j = jobs.get(jobId);
+        if (j) j.chatId = realChatId;
+
+        // Run ingest with media files
+        const result = await runIngest(
+          extraction.chatFilePath,
+          innerTxtName,
+          (phase, progress) => updateJob(phase as IngestPhase, progress),
+          { format: 'zip' as IngestFormat, mediaFiles: extraction.mediaFiles },
+        );
+
+        const jFinal = jobs.get(jobId);
+        if (jFinal) {
+          jFinal.status = 'COMPLETE';
+          jFinal.progress = 100;
+          jFinal.result = result;
+          jFinal.updatedAt = Date.now();
+        }
+      } else {
+        // Plain .txt — existing flow
+        const result = await runIngest(filePath, originalName, (phase, progress) => {
+          updateJob(phase as IngestPhase, progress);
+        });
+
         const j = jobs.get(jobId);
         if (j) { j.status = 'COMPLETE'; j.progress = 100; j.result = result; j.updatedAt = Date.now(); }
-      })
-      .catch((err: unknown) => {
-        console.error('[Ingest job] Error:', err);
-        const j = jobs.get(jobId);
-        if (j) {
-          j.status = 'FAILED';
-          j.error = err instanceof Error ? err.message : 'Ingest failed';
-          j.updatedAt = Date.now();
-        }
-      });
+      }
+    } catch (err: unknown) {
+      console.error('[Ingest job] Error:', err);
+      const j = jobs.get(jobId);
+      if (j) {
+        j.status = 'FAILED';
+        j.error = err instanceof Error ? err.message : 'Ingest failed';
+        j.updatedAt = Date.now();
+      }
+    } finally {
+      if (tempDir) cleanupTempDir(tempDir);
+    }
   });
 });
 

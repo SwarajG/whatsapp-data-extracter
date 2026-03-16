@@ -125,6 +125,9 @@ function buildChunk(messages: CleanMessage[], sourceFile: string): Chunk {
     monetaryValues: [],
     hasMedia: messages.some((m) => m.hasMedia),
     hasDeletions: messages.some((m) => m.isDeleted),
+    sourceType: 'chat',
+    extractedFrom: null,
+    extractionConfidence: null,
   };
 
   const text = assembleText(messages);

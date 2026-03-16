@@ -69,6 +69,14 @@ export const config = {
   // Discovery
   discoveryModel: optionalEnv('DISCOVERY_MODEL', 'claude-haiku-4-5-20251001'),
 
+  // Media Parsing
+  maxUnzipSizeMb: optionalEnvInt('MAX_UNZIP_SIZE_MB', 500),
+  maxMediaFiles: optionalEnvInt('MAX_MEDIA_FILES', 1000),
+  maxVisionCallsPerIngest: optionalEnvInt('MAX_VISION_CALLS_PER_INGEST', 20),
+  mediaInlineThresholdWords: optionalEnvInt('MEDIA_INLINE_THRESHOLD_WORDS', 300),
+  mediaConcurrencyText: optionalEnvInt('MEDIA_CONCURRENCY_TEXT', 5),
+  mediaConcurrencyImage: optionalEnvInt('MEDIA_CONCURRENCY_IMAGE', 2),
+
   // Paths
   dataDir: path.resolve(process.cwd(), 'data'),
   bm25IndexPath: path.resolve(process.cwd(), 'data', 'bm25Index', 'bm25.json'),

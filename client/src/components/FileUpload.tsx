@@ -1,27 +1,55 @@
 import { DragEvent, ChangeEvent, useState } from 'react';
 import { uploadFile } from '../api';
-import { IngestResult } from '../types';
+import { IngestJob, IngestResult } from '../types';
 import './FileUpload.css';
 
-export function FileUpload() {
+const PHASE_LABELS: Record<string, string> = {
+  PENDING: 'Queued…',
+  EXTRACTING_ZIP: 'Extracting ZIP…',
+  PARSING: 'Parsing messages…',
+  MEDIA_EXTRACTION: 'Extracting media content…',
+  MEDIA_LINKING: 'Linking media to messages…',
+  CHUNKING: 'Chunking…',
+  ENTITY_DISCOVERY: 'Discovering entities…',
+  TOPIC_THREADING: 'Threading topics…',
+  EMBEDDING: 'Embedding…',
+  INDEXING: 'Indexing…',
+  BM25_BUILD: 'Building search index…',
+  COMPLETE: 'Complete',
+  FAILED: 'Failed',
+};
+
+interface FileUploadProps {
+  onChatIdChange?: (chatId: string) => void;
+}
+
+export function FileUpload({ onChatIdChange }: FileUploadProps) {
   const [dragging, setDragging] = useState(false);
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
+  const [phase, setPhase] = useState('');
+  const [progress, setProgress] = useState(0);
   const [result, setResult] = useState<IngestResult | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
 
   async function handleFile(file: File) {
-    if (!file.name.endsWith('.txt')) {
+    if (!file.name.endsWith('.txt') && !file.name.endsWith('.zip')) {
       setStatus('error');
-      setErrorMsg('Only .txt WhatsApp export files are accepted.');
+      setErrorMsg('Only .txt or .zip WhatsApp export files are accepted.');
       return;
     }
     setStatus('loading');
     setResult(null);
     setErrorMsg('');
+    setPhase('PENDING');
+    setProgress(0);
     try {
-      const res = await uploadFile(file);
-      setResult(res);
+      const job = await uploadFile(file, (j: IngestJob) => {
+        setPhase(j.status);
+        setProgress(j.progress);
+      });
+      setResult(job.result ?? null);
       setStatus('success');
+      if (job.chatId) onChatIdChange?.(job.chatId);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Upload failed');
       setStatus('error');
@@ -49,14 +77,17 @@ export function FileUpload() {
         onDragLeave={() => setDragging(false)}
         onDrop={onDrop}
       >
-        <input type="file" accept=".txt" onChange={onChange} />
+        <input type="file" accept=".txt,.zip" onChange={onChange} />
         <div className="file-upload-icon">📁</div>
         <p><strong>Drag & drop</strong> your WhatsApp export here</p>
-        <p>or click to browse · .txt files only · max 50 MB</p>
+        <p>or click to browse · .txt or .zip · max 50 MB</p>
       </div>
 
       {status === 'loading' && (
-        <div className="upload-status loading">Ingesting file…</div>
+        <div className="upload-status loading">
+          {PHASE_LABELS[phase] ?? phase}
+          {progress > 0 && progress < 100 && <span> ({progress}%)</span>}
+        </div>
       )}
       {status === 'success' && result && (
         <div className="upload-status success">
@@ -65,7 +96,13 @@ export function FileUpload() {
           {result.systemMessagesRemoved > 0 && (
             <> · {result.systemMessagesRemoved} system messages removed</>
           )}
+          {result.mediaStats && result.mediaStats.parsed > 0 && (
+            <> · {result.mediaStats.parsed} media files parsed</>
+          )}
         </div>
+      )}
+      {status === 'success' && !result && (
+        <div className="upload-status success">File ingested successfully.</div>
       )}
       {status === 'error' && (
         <div className="upload-status error">{errorMsg}</div>

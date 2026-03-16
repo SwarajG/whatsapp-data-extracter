@@ -1,38 +1,51 @@
 import * as path from 'path';
+import pLimit from 'p-limit';
 import { parseFile, detectDateFormat } from '../parser/whatsappParser';
 import { cleanMessages } from '../parser/cleaner';
 import { createChunks } from '../chunker/timeWindowChunker';
+import { subChunkAll } from '../chunker/textSubChunker';
 import { extractEntities, initExtractor } from '../extractor/entityExtractor';
 import { tagTopics, initTopicTagger } from '../extractor/topicTagger';
-import { discoverEntities, ChatEntityConfig } from '../extractor/entityDiscovery';
+import { discoverEntities } from '../extractor/entityDiscovery';
 import { assignTopicThreads } from '../chunker/topicThreadAssigner';
-import { createCollection, upsertChunks, chatIdFromSourceFile } from '../indexer/qdrantClient';
+import { createCollection, upsertChunks, chatIdFromSourceFile, ensurePayloadIndexes } from '../indexer/qdrantClient';
 import { embedTexts } from '../indexer/embedder';
 import { buildBM25IndexForChat } from '../retriever/bm25Index';
+import { parseMediaFile } from '../parser/mediaParser';
+import { linkMediaToMessages, injectAndCreateSynthetic } from '../parser/mediaLinker';
 import { Chunk } from '../chunker/types';
-import { IngestResult } from './types';
+import { config } from '../config';
+import { IngestResult, IngestFormat, MediaStats } from './types';
+import type { MediaParseResult, MediaParseError } from '../parser/mediaTypes';
 
 export { IngestResult };
 
+/** Optional context when ingesting a ZIP with media files */
+export interface MediaIngestContext {
+  format: IngestFormat;
+  mediaFiles: string[];
+}
+
 /**
  * Full ingest pipeline:
- * parse → clean → chunk → extract entities/topics → embed → upsert to Qdrant → rebuild BM25
+ * parse → clean → [media extract → media link] → chunk → entity discovery → embed → upsert → BM25
  */
 export async function runIngest(
   filepath: string,
   sourceFileName?: string,
   onProgress?: (phase: string, progress: number) => void,
-  userContext?: Partial<ChatEntityConfig>
+  mediaContext?: MediaIngestContext
 ): Promise<IngestResult> {
   const startTime = Date.now();
   const fileName = sourceFileName ?? path.basename(filepath);
   const chatId = chatIdFromSourceFile(fileName);
+  const format = mediaContext?.format ?? 'txt';
 
   const progress = (phase: string, pct: number) => {
     if (onProgress) onProgress(phase, pct);
   };
 
-  console.log(`\n[Ingest] Starting: ${fileName} (chatId: ${chatId})`);
+  console.log(`\n[Ingest] Starting: ${fileName} (chatId: ${chatId}, format: ${format})`);
 
   // 1. Parse
   progress('PARSING', 5);
@@ -42,7 +55,6 @@ export async function runIngest(
   console.log(`[Ingest] Parsed ${rawMessages.length} raw messages (format: ${dateFormat})`);
 
   // 2. Clean
-  progress('CHUNKING', 15);
   console.log('[Ingest] Cleaning messages...');
   const cleaned = cleanMessages(rawMessages, dateFormat);
   const systemCount = cleaned.filter((m) => m.messageType === 'system').length;
@@ -51,53 +63,81 @@ export async function runIngest(
     `[Ingest] Cleaned: ${cleaned.length} total, ${systemCount} system removed, ${nonSystem.length} remaining`
   );
 
-  // 3. Chunk
+  // 3. Media extraction & linking (only for ZIP uploads with media files)
+  let mediaStats: MediaStats | undefined;
+  if (mediaContext && mediaContext.mediaFiles.length > 0) {
+    const mediaResult = await extractAndLinkMedia(
+      nonSystem,
+      mediaContext.mediaFiles,
+      progress,
+    );
+    mediaStats = mediaResult.stats;
+
+    // Add synthetic messages (from large docs) into the message list
+    if (mediaResult.syntheticMessages.length > 0) {
+      nonSystem.push(...mediaResult.syntheticMessages);
+      // Re-sort by timestamp so synthetic messages are in chronological order
+      nonSystem.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
+      console.log(`[Ingest] Added ${mediaResult.syntheticMessages.length} synthetic messages from media`);
+    }
+  }
+
+  // 4. Chunk
+  progress('CHUNKING', 30);
   const chunks = createChunks(nonSystem, fileName);
   console.log(`[Ingest] Created ${chunks.length} chunks`);
 
   if (chunks.length === 0) {
     console.warn('[Ingest] No chunks created — check chat format and message count.');
     return {
-      sourceFile: fileName,
-      chatId,
-      messagesParsed: cleaned.length,
-      systemMessagesRemoved: systemCount,
-      chunksCreated: 0,
-      processingTimeMs: Date.now() - startTime,
+      sourceFile: fileName, chatId, format,
+      messagesParsed: cleaned.length, systemMessagesRemoved: systemCount,
+      chunksCreated: 0, processingTimeMs: Date.now() - startTime, mediaStats,
     };
   }
 
-  // 4. Auto-discover entities (LLM call on a sample of chunks)
-  progress('ENTITY_DISCOVERY', 30);
+  // 5. Auto-discover entities (filter document/image chunks from sampling)
+  progress('ENTITY_DISCOVERY', 40);
   console.log('[Ingest] Discovering entities...');
-  const entityConfig = await discoverEntities(chunks, chatId, userContext);
+  const chatOnlyChunks = chunks.filter((c) => c.metadata.sourceType === 'chat');
+  const entityConfig = await discoverEntities(
+    chatOnlyChunks.length > 0 ? chatOnlyChunks : chunks,
+    chatId,
+  );
   initExtractor(entityConfig);
   initTopicTagger(entityConfig.topics);
 
   enrichChunks(chunks);
 
-  // 4b. Assign topic threads
-  progress('TOPIC_THREADING', 40);
+  // 5b. Assign topic threads
+  progress('TOPIC_THREADING', 50);
   console.log('[Ingest] Assigning topic threads...');
   assignTopicThreads(chunks, entityConfig);
 
-  // 5. Ensure collection exists
-  await createCollection();
+  // 6. Sub-chunk long texts to prevent embedder truncation
+  const finalChunks = subChunkAll(chunks);
+  if (finalChunks.length !== chunks.length) {
+    console.log(`[Ingest] Sub-chunked: ${chunks.length} → ${finalChunks.length} chunks`);
+  }
 
-  // 6. Embed
-  progress('EMBEDDING', 50);
+  // 7. Ensure collection + indexes exist
+  await createCollection();
+  await ensurePayloadIndexes();
+
+  // 8. Embed
+  progress('EMBEDDING', 60);
   console.log('[Ingest] Generating embeddings...');
-  const texts = chunks.map((c) => c.text);
+  const texts = finalChunks.map((c) => c.text);
   const embeddings = await embedTexts(texts);
   console.log(`[Ingest] Generated ${embeddings.length} embeddings`);
 
-  // 7. Upsert to Qdrant
-  progress('INDEXING', 75);
+  // 9. Upsert to Qdrant
+  progress('INDEXING', 80);
   console.log('[Ingest] Upserting to Qdrant...');
-  await upsertChunks(chunks, embeddings, chatId);
-  console.log(`[Ingest] Upserted ${chunks.length} chunks`);
+  await upsertChunks(finalChunks, embeddings, chatId);
+  console.log(`[Ingest] Upserted ${finalChunks.length} chunks`);
 
-  // 8. Rebuild BM25 index for this chatId
+  // 10. Rebuild BM25 index for this chatId
   progress('BM25_BUILD', 90);
   console.log('[Ingest] Rebuilding BM25 index...');
   await buildBM25IndexForChat(chatId);
@@ -107,12 +147,107 @@ export async function runIngest(
   console.log(`[Ingest] Done in ${processingTimeMs}ms\n`);
 
   return {
-    sourceFile: fileName,
-    chatId,
-    messagesParsed: cleaned.length,
-    systemMessagesRemoved: systemCount,
-    chunksCreated: chunks.length,
-    processingTimeMs,
+    sourceFile: fileName, chatId, format,
+    messagesParsed: cleaned.length, systemMessagesRemoved: systemCount,
+    chunksCreated: finalChunks.length, processingTimeMs, mediaStats,
+  };
+}
+
+// ── Media extraction helpers ────────────────────────────────────────────────
+
+import { CleanMessage } from '../parser/types';
+
+interface MediaExtractionResult {
+  syntheticMessages: CleanMessage[];
+  stats: MediaStats;
+}
+
+async function extractAndLinkMedia(
+  messages: CleanMessage[],
+  mediaFiles: string[],
+  progress: (phase: string, pct: number) => void,
+): Promise<MediaExtractionResult> {
+  // Phase: Extract content from media files
+  progress('MEDIA_EXTRACTION', 15);
+  console.log(`[Ingest] Extracting content from ${mediaFiles.length} media files...`);
+
+  const allResults: MediaParseResult[] = [];
+  const allErrors: MediaParseError[] = [];
+  let visionCallsUsed = 0;
+
+  // Separate images from text docs for type-specific concurrency
+  const imageExts = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+  const imageFiles = mediaFiles.filter((f) => imageExts.has(path.extname(f).toLowerCase()));
+  const textFiles = mediaFiles.filter((f) => !imageExts.has(path.extname(f).toLowerCase()));
+
+  // Parse text documents (concurrency: 5)
+  const textLimit = pLimit(config.mediaConcurrencyText);
+  const textPromises = textFiles.map((f) => textLimit(async () => {
+    const outcome = await parseMediaFile(f);
+    if (outcome.ok) {
+      allResults.push(...outcome.results);
+    } else {
+      allErrors.push(outcome.error);
+      console.warn(`[Ingest] Media parse failed: ${outcome.error.fileName} — ${outcome.error.error}`);
+    }
+  }));
+
+  // Parse images (concurrency: 2, capped by vision call limit)
+  const imageLimit = pLimit(config.mediaConcurrencyImage);
+  const imagePromises = imageFiles.map((f) => imageLimit(async () => {
+    if (visionCallsUsed >= config.maxVisionCallsPerIngest) {
+      allErrors.push({ filePath: f, fileName: path.basename(f), error: 'Vision call limit reached' });
+      return;
+    }
+    visionCallsUsed++;
+    const outcome = await parseMediaFile(f);
+    if (outcome.ok) {
+      allResults.push(...outcome.results);
+    } else {
+      allErrors.push(outcome.error);
+      console.warn(`[Ingest] Media parse failed: ${outcome.error.fileName} — ${outcome.error.error}`);
+    }
+  }));
+
+  await Promise.allSettled([...textPromises, ...imagePromises]);
+
+  console.log(
+    `[Ingest] Media extraction: ${allResults.length} results from ${mediaFiles.length} files ` +
+    `(${allErrors.length} failed, ${visionCallsUsed} vision calls)`
+  );
+
+  // Phase: Link media to messages
+  progress('MEDIA_LINKING', 25);
+  console.log('[Ingest] Linking media to messages...');
+
+  const linkedMedia = linkMediaToMessages(messages, allResults);
+  const { syntheticMessages } = injectAndCreateSynthetic(
+    messages,
+    linkedMedia,
+    config.mediaInlineThresholdWords,
+  );
+
+  const linkStats = {
+    inline: linkedMedia.filter((l) => l.linkMethod === 'inline_filename').length,
+    ios: linkedMedia.filter((l) => l.linkMethod === 'ios_timestamp').length,
+    android: linkedMedia.filter((l) => l.linkMethod === 'android_day_sequence').length,
+    unlinked: linkedMedia.filter((l) => l.linkMethod === 'unlinked').length,
+  };
+  console.log(
+    `[Ingest] Media linking: ${linkedMedia.length} total ` +
+    `(inline: ${linkStats.inline}, iOS: ${linkStats.ios}, Android: ${linkStats.android}, unlinked: ${linkStats.unlinked})`
+  );
+
+  return {
+    syntheticMessages,
+    stats: {
+      totalMediaFiles: mediaFiles.length,
+      parsed: allResults.length,
+      skipped: 0,
+      failed: allErrors.length,
+      visionCallsUsed,
+      duplicatesDetected: 0,
+    },
   };
 }
 

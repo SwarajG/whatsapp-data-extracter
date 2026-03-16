@@ -1,6 +1,9 @@
 export type IngestPhase =
   | 'PENDING'
+  | 'EXTRACTING_ZIP'
   | 'PARSING'
+  | 'MEDIA_EXTRACTION'
+  | 'MEDIA_LINKING'
   | 'CHUNKING'
   | 'ENTITY_DISCOVERY'
   | 'TOPIC_THREADING'
@@ -10,13 +13,27 @@ export type IngestPhase =
   | 'COMPLETE'
   | 'FAILED';
 
+/** Whether the ingest source is a plain .txt or a .zip with media */
+export type IngestFormat = 'txt' | 'zip';
+
+export interface MediaStats {
+  totalMediaFiles: number;
+  parsed: number;
+  skipped: number;
+  failed: number;
+  visionCallsUsed: number;
+  duplicatesDetected: number;
+}
+
 export interface IngestResult {
   sourceFile: string;
   chatId: string;
+  format: IngestFormat;
   messagesParsed: number;
   systemMessagesRemoved: number;
   chunksCreated: number;
   processingTimeMs: number;
+  mediaStats?: MediaStats;
 }
 
 export interface IngestJob {

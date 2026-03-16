@@ -115,6 +115,9 @@ export async function upsertChunks(
         [PAYLOAD_FIELDS.monetaryValues]: chunk.metadata.monetaryValues,
         [PAYLOAD_FIELDS.hasMedia]: chunk.metadata.hasMedia,
         [PAYLOAD_FIELDS.hasDeletions]: chunk.metadata.hasDeletions,
+        [PAYLOAD_FIELDS.sourceType]: chunk.metadata.sourceType,
+        [PAYLOAD_FIELDS.extractedFrom]: chunk.metadata.extractedFrom,
+        [PAYLOAD_FIELDS.extractionConfidence]: chunk.metadata.extractionConfidence,
         [PAYLOAD_FIELDS.text]: chunk.text,
         messages: chunk.messages.map((m) => ({
           messageId: m.messageId,
@@ -315,5 +318,85 @@ export async function healthCheck(): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Ensures all payload indexes exist on an existing collection.
+ * Idempotent — safe to call at startup. createPayloadIndex is a no-op if the index already exists.
+ */
+export async function ensurePayloadIndexes(): Promise<void> {
+  const qdrant = getQdrantClient();
+
+  try {
+    await qdrant.getCollection(COLLECTION_NAME);
+  } catch {
+    // Collection doesn't exist yet, nothing to index
+    return;
+  }
+
+  const keywordFields = [
+    PAYLOAD_FIELDS.chunkId,
+    PAYLOAD_FIELDS.chatId,
+    PAYLOAD_FIELDS.sourceFile,
+    PAYLOAD_FIELDS.senders,
+    PAYLOAD_FIELDS.topicTags,
+    PAYLOAD_FIELDS.topicThread,
+    PAYLOAD_FIELDS.projectNames,
+    PAYLOAD_FIELDS.companyNames,
+    PAYLOAD_FIELDS.sourceType,
+    PAYLOAD_FIELDS.extractedFrom,
+  ];
+
+  for (const field of keywordFields) {
+    try {
+      await qdrant.createPayloadIndex(COLLECTION_NAME, {
+        field_name: field,
+        field_schema: 'keyword',
+      });
+    } catch {
+      // Index already exists or field not present — safe to ignore
+    }
+  }
+
+  const integerFields = [
+    PAYLOAD_FIELDS.startTs,
+    PAYLOAD_FIELDS.endTs,
+    PAYLOAD_FIELDS.chunkLevel,
+  ];
+
+  for (const field of integerFields) {
+    try {
+      await qdrant.createPayloadIndex(COLLECTION_NAME, {
+        field_name: field,
+        field_schema: 'integer',
+      });
+    } catch {
+      // Already exists
+    }
+  }
+
+  console.log('[Qdrant] Payload indexes ensured.');
+}
+
+/**
+ * Delete all chunks for a given chatId. Used for clean re-ingest.
+ */
+export async function deleteChunksByChatId(chatId: string): Promise<number> {
+  const qdrant = getQdrantClient();
+
+  try {
+    const result = await qdrant.delete(COLLECTION_NAME, {
+      filter: {
+        must: [{ key: PAYLOAD_FIELDS.chatId, match: { value: chatId } }],
+      },
+    });
+
+    const status = result?.status;
+    console.log(`[Qdrant] Deleted chunks for chatId=${chatId}, status=${status}`);
+    return 0; // Qdrant doesn't return count on delete
+  } catch (err) {
+    console.error(`[Qdrant] Failed to delete chunks for chatId=${chatId}:`, err);
+    throw err;
   }
 }
