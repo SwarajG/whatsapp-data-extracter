@@ -5,3 +5,4 @@ data/raw/
 data/bm25Index/
 data/processed/
 *.log
+*.zip

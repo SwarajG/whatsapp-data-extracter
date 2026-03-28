@@ -4,7 +4,11 @@ import { HistoryEntry } from '../types';
 import { AnswerCard } from './AnswerCard';
 import './ChatInterface.css';
 
-export function ChatInterface() {
+interface ChatInterfaceProps {
+  chatId?: string;
+}
+
+export function ChatInterface({ chatId }: ChatInterfaceProps) {
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -16,7 +20,7 @@ export function ChatInterface() {
     setLoading(true);
     setError('');
     try {
-      const answer = await submitQuery(q);
+      const answer = await submitQuery(q, chatId ? { chatId } : undefined);
       const entry: HistoryEntry = {
         id: crypto.randomUUID(),
         query: q,
@@ -47,7 +51,7 @@ export function ChatInterface() {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={onKeyDown}
-          placeholder="Ask about tenders, deadlines, winners, PQ criteria…"
+          placeholder="Ask about project state, blockers, timeline, ownership…"
           disabled={loading}
         />
         <button className="chat-submit-btn" onClick={handleSubmit} disabled={loading || !input.trim()}>

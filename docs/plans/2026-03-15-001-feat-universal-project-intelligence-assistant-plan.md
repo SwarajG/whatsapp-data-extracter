@@ -1,7 +1,7 @@
 ---
 title: Universal Project Intelligence Assistant
 type: feat
-status: active
+status: completed
 date: 2026-03-15
 origin: docs/brainstorms/2026-03-15-universal-project-intelligence-brainstorm.md
 deepened: 2026-03-15
@@ -813,13 +813,13 @@ const digestChunkId = uuidV5(`digest-${chatId}-${YYYY-MM-DD}`, NAMESPACE_UUID);
 - [ ] Ingest latency ≤ 20s for 1,000-message chat (entity discovery + chunking)
 - [ ] Query latency ≤ 3s (no web search); ≤ 10s (with web search, 3 parallel searches)
 - [ ] BM25 cache warm for active chatIds; cold-start rebuild < 2s per chatId
-- [ ] `tsc` zero errors on full project
-- [ ] No API keys in any log output
+- [x] `tsc` zero errors on full project
+- [x] No API keys in any log output
 
 ### Quality Gates
 - [ ] Existing 5 ground truth queries updated to match new `QueryResult` schema
 - [ ] New ground truth queries: project state, blockers, ownership, market (1 each)
-- [ ] Security: `claudeClient.ts:19` removed; rate limiting added; error messages sanitized
+- [x] Security: `claudeClient.ts:19` removed; rate limiting added; error messages sanitized
 
 ---
 

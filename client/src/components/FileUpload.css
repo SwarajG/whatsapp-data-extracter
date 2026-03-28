@@ -62,3 +62,59 @@
   border: 1px solid var(--border);
   color: var(--text-muted);
 }
+
+.failed-files-toggle {
+  background: none;
+  border: none;
+  color: #b45309;
+  cursor: pointer;
+  font-size: inherit;
+  font-weight: 600;
+  padding: 0;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+}
+
+.failed-files-toggle:hover {
+  color: #92400e;
+}
+
+.failed-files-list {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  text-align: left;
+  background: rgba(180, 83, 9, 0.06);
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.failed-files-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.25rem 0;
+  border-bottom: 1px solid rgba(180, 83, 9, 0.1);
+  font-size: 0.8rem;
+}
+
+.failed-files-list li:last-child {
+  border-bottom: none;
+}
+
+.failed-file-name {
+  font-weight: 600;
+  color: #92400e;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 40%;
+  flex-shrink: 0;
+}
+
+.failed-file-reason {
+  color: #78716c;
+  text-align: right;
+}

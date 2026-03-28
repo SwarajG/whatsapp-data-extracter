@@ -10,6 +10,7 @@ export interface SearchQuery {
   dateFrom: Date | null;
   dateTo: Date | null;
   topK: number;
+  filterSender?: string;
 }
 
 // Month name → 0-based month index
@@ -60,6 +61,7 @@ export function parseQuery(
  */
 function extractDateRange(text: string): { dateFrom: Date | null; dateTo: Date | null } {
   const lower = text.toLowerCase();
+  const currentYear = new Date().getFullYear();
 
   // Pattern: "between <month> and <month> [year]"
   const betweenMatch = lower.match(
@@ -70,7 +72,7 @@ function extractDateRange(text: string): { dateFrom: Date | null; dateTo: Date |
     const m1 = MONTH_MAP[month1];
     const m2 = MONTH_MAP[month2];
     if (m1 !== undefined && m2 !== undefined) {
-      const y1 = year1 ? parseInt(year1, 10) : 2025;
+      const y1 = year1 ? parseInt(year1, 10) : currentYear;
       const y2 = year2 ? parseInt(year2, 10) : y1;
       return {
         dateFrom: new Date(y1, m1, 1),
@@ -85,7 +87,7 @@ function extractDateRange(text: string): { dateFrom: Date | null; dateTo: Date |
     const [, monthName, yearStr] = inMonthMatch;
     const m = MONTH_MAP[monthName];
     if (m !== undefined) {
-      const y = yearStr ? parseInt(yearStr, 10) : 2025;
+      const y = yearStr ? parseInt(yearStr, 10) : currentYear;
       return {
         dateFrom: new Date(y, m, 1),
         dateTo: new Date(y, m + 1, 0),
