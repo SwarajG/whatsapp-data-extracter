@@ -4,6 +4,7 @@ import * as path from 'path';
 import { z } from 'zod';
 import { config } from '../config';
 import { Chunk } from '../chunker/types';
+import { stripSurrogates } from '../utils/sanitizeText';
 
 const anthropic = new Anthropic({ apiKey: config.anthropicApiKey });
 
@@ -175,7 +176,9 @@ export async function discoverEntities(
   }
 
   const samples = sampleChunks(chunks, 25);
-  const sampleText = samples.map((c) => c.text.slice(0, 400)).join('\n---\n');
+  const sampleText = stripSurrogates(
+    samples.map((c) => c.text.slice(0, 400)).join('\n---\n')
+  );
 
   try {
     console.log(

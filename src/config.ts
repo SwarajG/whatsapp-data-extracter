@@ -36,6 +36,11 @@ export const config = {
   openaiApiKey: requireEnv('OPENAI_API_KEY'),
   anthropicApiKey: requireEnv('ANTHROPIC_API_KEY'),
 
+  // Redis (BullMQ)
+  redisHost: optionalEnv('REDIS_HOST', 'localhost'),
+  redisPort: optionalEnvInt('REDIS_PORT', 6379),
+  redisPassword: optionalEnv('REDIS_PASSWORD', ''),
+
   // Qdrant
   qdrantHost: optionalEnv('QDRANT_HOST', 'localhost'),
   qdrantPort: optionalEnvInt('QDRANT_PORT', 6333),
@@ -79,6 +84,7 @@ export const config = {
   mediaConcurrencyImage: optionalEnvInt('MEDIA_CONCURRENCY_IMAGE', 2),
   maxPdfSizeMb: optionalEnvInt('MAX_PDF_SIZE_MB', 20),
   maxPdfPages: optionalEnvInt('MAX_PDF_PAGES', 30),
+  mediaParseTimeoutMs: optionalEnvInt('MEDIA_PARSE_TIMEOUT_MS', 30_000),
 
   // Paths
   dataDir: path.resolve(process.cwd(), 'data'),

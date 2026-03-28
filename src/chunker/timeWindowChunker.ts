@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import { CleanMessage } from '../parser/types';
 import { Chunk, ChunkMetadata } from './types';
 import { config } from '../config';
+import { stripSurrogates } from '../utils/sanitizeText';
 
 const TIME_WINDOW_MS = config.chunkTimeWindowHours * 60 * 60 * 1000;
 const MAX_MSGS = config.maxChunkMessages;
@@ -143,13 +144,14 @@ function buildChunk(messages: CleanMessage[], sourceFile: string): Chunk {
  *   [2025-04-18 10:23] Swapnil: message content
  */
 function assembleText(messages: CleanMessage[]): string {
-  return messages
+  const text = messages
     .map((m) => {
       const ts = formatTimestamp(m.timestamp);
       const senderLabel = m.sender === 'system' ? '[System]' : m.sender;
       return `[${ts}] ${senderLabel}: ${m.content}`;
     })
     .join('\n');
+  return stripSurrogates(text);
 }
 
 function formatTimestamp(date: Date): string {

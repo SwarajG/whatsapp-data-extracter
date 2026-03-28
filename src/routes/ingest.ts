@@ -4,24 +4,11 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { randomUUID } from 'crypto';
 import { config } from '../config';
-import { runIngest } from '../pipeline/ingestPipeline';
 import { chatIdFromSourceFile } from '../indexer/qdrantClient';
-import { extractZip, cleanupTempDir } from '../parser/zipExtractor';
-import type { IngestJob, IngestPhase, IngestFormat, MediaProgress } from '../pipeline/types';
-import { broadcastJobUpdate } from '../ws';
+import { getIngestQueue } from '../queue/connection';
+import { mapBullJobToIngestJob } from '../queue/jobMapper';
 
 export const router = Router();
-
-// In-memory job store (sufficient for single-process use; Stage 4 can use Redis)
-const jobs = new Map<string, IngestJob>();
-
-// Clean up jobs older than 1 hour to prevent unbounded memory growth
-setInterval(() => {
-  const cutoff = Date.now() - 60 * 60 * 1000;
-  for (const [id, job] of jobs) {
-    if (job.createdAt < cutoff) jobs.delete(id);
-  }
-}, 10 * 60 * 1000);
 
 // Save uploaded files to data/raw/
 const storage = multer.diskStorage({
@@ -53,9 +40,9 @@ const upload = multer({
 /**
  * POST /ingest
  * Accepts a WhatsApp .txt or .zip file.
- * Returns immediately with { jobId, chatId } — use GET /ingest/:jobId to poll.
+ * Enqueues an ingest job via BullMQ. Returns { jobId, chatId } — poll GET /ingest/:jobId.
  */
-router.post('/ingest', upload.single('file'), (req: Request, res: Response) => {
+router.post('/ingest', upload.single('file'), async (req: Request, res: Response) => {
   if (!req.file) {
     res.status(400).json({ error: 'No file uploaded. Use field name "file".' });
     return;
@@ -65,100 +52,32 @@ router.post('/ingest', upload.single('file'), (req: Request, res: Response) => {
   const filePath = req.file.path;
   const originalName = req.file.originalname;
   const isZip = originalName.toLowerCase().endsWith('.zip');
-
-  // For .txt, chatId is known immediately. For .zip, it's derived after extraction.
   const chatId = isZip ? `pending-${jobId}` : chatIdFromSourceFile(originalName);
 
-  const job: IngestJob = {
-    jobId,
-    chatId,
-    sourceFile: originalName,
-    status: 'PENDING',
-    progress: 0,
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-  };
-  jobs.set(jobId, job);
+  const queue = getIngestQueue();
+  await queue.add(
+    'ingest',
+    { filePath, originalName, isZip, chatId },
+    {
+      jobId,
+      removeOnComplete: { age: 3600 },
+      removeOnFail: { age: 3600 },
+    },
+  );
 
   res.status(202).json({ jobId, chatId });
-
-  setImmediate(async () => {
-    const updateJob = (phase: IngestPhase, progress: number, mediaProgress?: MediaProgress) => {
-      const j = jobs.get(jobId);
-      if (j) {
-        j.status = phase; j.progress = progress; j.updatedAt = Date.now();
-        j.mediaProgress = mediaProgress;
-        broadcastJobUpdate(j);
-      }
-    };
-
-    let tempDir: string | null = null;
-
-    try {
-      if (isZip) {
-        // Phase: Extract ZIP
-        updateJob('EXTRACTING_ZIP', 5);
-        const extraction = await extractZip(filePath);
-        tempDir = extraction.tempDir;
-
-        // Derive chatId from the inner .txt file
-        const innerTxtName = path.basename(extraction.chatFilePath);
-        const realChatId = chatIdFromSourceFile(innerTxtName);
-        const j = jobs.get(jobId);
-        if (j) j.chatId = realChatId;
-
-        // Run ingest with media files
-        const result = await runIngest(
-          extraction.chatFilePath,
-          innerTxtName,
-          (phase, progress, mediaProgress) => updateJob(phase as IngestPhase, progress, mediaProgress),
-          { format: 'zip' as IngestFormat, mediaFiles: extraction.mediaFiles },
-        );
-
-        const jFinal = jobs.get(jobId);
-        if (jFinal) {
-          jFinal.status = 'COMPLETE';
-          jFinal.progress = 100;
-          jFinal.result = result;
-          jFinal.updatedAt = Date.now();
-          broadcastJobUpdate(jFinal);
-        }
-      } else {
-        // Plain .txt — existing flow
-        const result = await runIngest(filePath, originalName, (phase, progress) => {
-          updateJob(phase as IngestPhase, progress);
-        });
-
-        const j = jobs.get(jobId);
-        if (j) {
-          j.status = 'COMPLETE'; j.progress = 100; j.result = result; j.updatedAt = Date.now();
-          broadcastJobUpdate(j);
-        }
-      }
-    } catch (err: unknown) {
-      console.error('[Ingest job] Error:', err);
-      const j = jobs.get(jobId);
-      if (j) {
-        j.status = 'FAILED';
-        j.error = err instanceof Error ? err.message : 'Ingest failed';
-        j.updatedAt = Date.now();
-        broadcastJobUpdate(j);
-      }
-    } finally {
-      if (tempDir) cleanupTempDir(tempDir);
-    }
-  });
 });
 
 /**
  * GET /ingest/:jobId
- * Returns the current status of an ingest job.
+ * Returns the current status of an ingest job from the BullMQ queue.
  */
-router.get('/ingest/:jobId', (req: Request<{ jobId: string }>, res: Response) => {
-  const job = jobs.get(req.params.jobId);
+router.get('/ingest/:jobId', async (req: Request<{ jobId: string }>, res: Response) => {
+  const queue = getIngestQueue();
+  const job = await queue.getJob(req.params.jobId);
   if (!job) {
     res.status(404).json({ error: 'Job not found' });
     return;
   }
-  res.json(job);
+  res.json(mapBullJobToIngestJob(job));
 });

@@ -1,6 +1,7 @@
 import * as path from 'path';
 import { CleanMessage } from './types';
 import { MediaParseResult } from './mediaTypes';
+import { stripSurrogates } from '../utils/sanitizeText';
 
 /**
  * Localized variants of "<Media omitted>" across WhatsApp languages.
@@ -215,9 +216,11 @@ export function injectAndCreateSynthetic(
     const wordCount = parseResult.text.split(/\s+/).length;
     const isSmall = wordCount <= inlineThresholdWords;
 
+    const sanitizedText = stripSurrogates(parseResult.text);
+
     if (linkedMessage && isSmall) {
       // Inject inline: replace <Media omitted> with extracted content
-      linkedMessage.content = parseResult.text;
+      linkedMessage.content = sanitizedText;
       linkedMessage.messageType = 'normal';
       linkedMessage.hasMedia = false;
     } else {
@@ -231,14 +234,14 @@ export function injectAndCreateSynthetic(
         messageId: `synthetic_${parseResult.fileName}_${Date.now()}`,
         timestamp: new Date(baseTimestamp.getTime() + 1), // 1ms after parent
         sender: baseSender,
-        content: parseResult.text,
+        content: sanitizedText,
         messageType: 'normal',
         isDeleted: false,
         isEdited: false,
         hasMedia: false,
         hasUrl: false,
         mentionedSenders: [],
-        rawContent: parseResult.text,
+        rawContent: sanitizedText,
       };
 
       syntheticMessages.push(synth);

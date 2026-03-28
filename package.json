@@ -11,11 +11,13 @@
     "test:unit": "node node_modules/jest-cli/bin/jest.js tests/unit --runInBand",
     "test:e2e": "node node_modules/jest-cli/bin/jest.js tests/e2e --runInBand",
     "ingest": "ts-node scripts/ingestChat.ts",
-    "queries": "ts-node scripts/runTestQueries.ts"
+    "queries": "ts-node scripts/runTestQueries.ts",
+    "worker": "ts-node-dev --respawn --transpile-only src/worker.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.40.0",
     "@qdrant/js-client-rest": "^1.13.0",
+    "bullmq": "^5.71.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "exceljs": "^4.4.0",

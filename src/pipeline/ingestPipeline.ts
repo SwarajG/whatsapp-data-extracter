@@ -11,11 +11,11 @@ import { assignTopicThreads } from '../chunker/topicThreadAssigner';
 import { createCollection, upsertChunks, chatIdFromSourceFile, ensurePayloadIndexes } from '../indexer/qdrantClient';
 import { embedTexts } from '../indexer/embedder';
 import { buildBM25IndexForChat } from '../retriever/bm25Index';
-import { parseMediaFile } from '../parser/mediaParser';
+import { parseMediaFileSandboxed } from '../parser/mediaParserSandbox';
 import { linkMediaToMessages, injectAndCreateSynthetic } from '../parser/mediaLinker';
 import { Chunk } from '../chunker/types';
 import { config } from '../config';
-import { IngestResult, IngestFormat, MediaStats, MediaProgress } from './types';
+import { IngestResult, IngestFormat, MediaStats, MediaProgress, FailedFile } from './types';
 import type { MediaParseResult, MediaParseError } from '../parser/mediaTypes';
 
 export { IngestResult };
@@ -157,6 +157,22 @@ export async function runIngest(
 
 import { CleanMessage } from '../parser/types';
 
+// ── Resilience helpers ───────────────────────────────────────────────────────
+
+async function withRetry<T>(fn: () => Promise<T>, attempts = 3, delayMs = 1000): Promise<T> {
+  for (let i = 0; i < attempts; i++) {
+    try { return await fn(); }
+    catch (err) {
+      if (i === attempts - 1) throw err;
+      console.warn(`[Ingest] Retry ${i + 1}/${attempts - 1} after error: ${err instanceof Error ? err.message : String(err)}`);
+      await new Promise(r => setTimeout(r, delayMs * Math.pow(2, i)));
+    }
+  }
+  throw new Error('unreachable');
+}
+
+// ── Media extraction helpers ────────────────────────────────────────────────
+
 interface MediaExtractionResult {
   syntheticMessages: CleanMessage[];
   stats: MediaStats;
@@ -170,14 +186,14 @@ async function extractAndLinkMedia(
   // Phase: Extract content from media files
   const totalFiles = mediaFiles.length;
   let completedFiles = 0;
-  let failedFiles = 0;
+  let failedCount = 0;
 
   const reportMediaProgress = (currentFile?: string) => {
     const pct = Math.round(15 + (completedFiles / Math.max(totalFiles, 1)) * 10); // 15–25%
     progress('MEDIA_EXTRACTION', pct, {
       total: totalFiles,
       completed: completedFiles,
-      failed: failedFiles,
+      failed: failedCount,
       currentFile,
     });
   };
@@ -199,16 +215,26 @@ async function extractAndLinkMedia(
   const textPromises = textFiles.map((f) => textLimit(async () => {
     const fileName = path.basename(f);
     reportMediaProgress(fileName);
-    const outcome = await parseMediaFile(f);
-    completedFiles++;
-    if (outcome.ok) {
-      allResults.push(...outcome.results);
-    } else {
-      failedFiles++;
-      allErrors.push(outcome.error);
-      console.warn(`[Ingest] Media parse failed: ${outcome.error.fileName} — ${outcome.error.error}`);
+    try {
+      const outcome = await withRetry(
+        () => parseMediaFileSandboxed(f),
+        2, 1000,
+      );
+      if (outcome.ok) {
+        allResults.push(...outcome.results);
+      } else {
+        failedCount++;
+        allErrors.push(outcome.error);
+        console.warn(`[Ingest] Media parse failed: ${outcome.error.fileName} — ${outcome.error.error}`);
+      }
+    } catch (err) {
+      failedCount++;
+      allErrors.push({ filePath: f, fileName, error: String(err) });
+      console.warn(`[Ingest] Media parse error: ${fileName} — ${err}`);
+    } finally {
+      completedFiles++;
+      reportMediaProgress();
     }
-    reportMediaProgress();
   }));
 
   // Parse images (concurrency: 2, capped by vision call limit)
@@ -216,24 +242,34 @@ async function extractAndLinkMedia(
   const imagePromises = imageFiles.map((f) => imageLimit(async () => {
     const fileName = path.basename(f);
     if (visionCallsUsed >= config.maxVisionCallsPerIngest) {
-      completedFiles++;
-      failedFiles++;
+      failedCount++;
       allErrors.push({ filePath: f, fileName, error: 'Vision call limit reached' });
+      completedFiles++;
       reportMediaProgress();
       return;
     }
     visionCallsUsed++;
     reportMediaProgress(fileName);
-    const outcome = await parseMediaFile(f);
-    completedFiles++;
-    if (outcome.ok) {
-      allResults.push(...outcome.results);
-    } else {
-      failedFiles++;
-      allErrors.push(outcome.error);
-      console.warn(`[Ingest] Media parse failed: ${outcome.error.fileName} — ${outcome.error.error}`);
+    try {
+      const outcome = await withRetry(
+        () => parseMediaFileSandboxed(f),
+        2, 1000,
+      );
+      if (outcome.ok) {
+        allResults.push(...outcome.results);
+      } else {
+        failedCount++;
+        allErrors.push(outcome.error);
+        console.warn(`[Ingest] Media parse failed: ${outcome.error.fileName} — ${outcome.error.error}`);
+      }
+    } catch (err) {
+      failedCount++;
+      allErrors.push({ filePath: f, fileName, error: String(err) });
+      console.warn(`[Ingest] Media parse error: ${fileName} — ${err}`);
+    } finally {
+      completedFiles++;
+      reportMediaProgress();
     }
-    reportMediaProgress();
   }));
 
   await Promise.allSettled([...textPromises, ...imagePromises]);
@@ -265,6 +301,11 @@ async function extractAndLinkMedia(
     `(inline: ${linkStats.inline}, iOS: ${linkStats.ios}, Android: ${linkStats.android}, unlinked: ${linkStats.unlinked})`
   );
 
+  const failedFiles: FailedFile[] = allErrors.map((e) => ({
+    fileName: e.fileName,
+    reason: e.error,
+  }));
+
   return {
     syntheticMessages,
     stats: {
@@ -272,6 +313,7 @@ async function extractAndLinkMedia(
       parsed: allResults.length,
       skipped: 0,
       failed: allErrors.length,
+      failedFiles,
       visionCallsUsed,
       duplicatesDetected: 0,
     },

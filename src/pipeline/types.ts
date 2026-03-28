@@ -23,11 +23,17 @@ export interface MediaProgress {
   currentFile?: string;
 }
 
+export interface FailedFile {
+  fileName: string;
+  reason: string;
+}
+
 export interface MediaStats {
   totalMediaFiles: number;
   parsed: number;
   skipped: number;
   failed: number;
+  failedFiles: FailedFile[];
   visionCallsUsed: number;
   duplicatesDetected: number;
 }

@@ -10,6 +10,7 @@ import { router as chatsRouter } from './routes/chats';
 import { warmBM25Cache } from './retriever/bm25Index';
 import { createCollection, getChunkCount, ensurePayloadIndexes } from './indexer/qdrantClient';
 import { initWebSocket } from './ws';
+import { startEventBridge } from './queue/eventBridge';
 
 const app = express();
 
@@ -69,6 +70,7 @@ async function startup(): Promise<void> {
 
   const server = createServer(app);
   initWebSocket(server);
+  startEventBridge();
 
   server.listen(config.port, () => {
     console.log(`\nServer running at http://localhost:${config.port}`);

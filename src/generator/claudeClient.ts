@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { config } from '../config';
 import { LLMResponseSchema, QueryResult, fallbackResponse } from './types';
+import { stripSurrogates } from '../utils/sanitizeText';
 
 const anthropic = new Anthropic({ apiKey: config.anthropicApiKey });
 
@@ -163,10 +164,10 @@ export async function generateAnswer(
       model: config.claudeModel,
       max_tokens: config.claudeMaxTokens,
       temperature: 0,
-      system: systemPrompt,
+      system: stripSurrogates(systemPrompt),
       tools: [RESPOND_TOOL],
       tool_choice: { type: 'tool', name: 'respond_to_query' },
-      messages: [{ role: 'user', content: userPrompt }],
+      messages: [{ role: 'user', content: stripSurrogates(userPrompt) }],
     });
 
     // Extract the tool_use block — guaranteed to exist due to tool_choice: forced

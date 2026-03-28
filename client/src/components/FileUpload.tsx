@@ -31,6 +31,7 @@ export function FileUpload({ onChatIdChange }: FileUploadProps) {
   const [result, setResult] = useState<IngestResult | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [mediaProgress, setMediaProgress] = useState<MediaProgress | null>(null);
+  const [showFailedFiles, setShowFailedFiles] = useState(false);
 
   async function handleFile(file: File) {
     if (!file.name.endsWith('.txt') && !file.name.endsWith('.zip')) {
@@ -103,6 +104,28 @@ export function FileUpload({ onChatIdChange }: FileUploadProps) {
           )}
           {result.mediaStats && result.mediaStats.parsed > 0 && (
             <> · {result.mediaStats.parsed} media files parsed</>
+          )}
+          {result.mediaStats && result.mediaStats.failedFiles?.length > 0 && (
+            <>
+              {' · '}
+              <button
+                className="failed-files-toggle"
+                onClick={() => setShowFailedFiles((v) => !v)}
+              >
+                {result.mediaStats.failedFiles.length} file{result.mediaStats.failedFiles.length > 1 ? 's' : ''} could not be parsed
+                {showFailedFiles ? ' ▲' : ' ▼'}
+              </button>
+              {showFailedFiles && (
+                <ul className="failed-files-list">
+                  {result.mediaStats.failedFiles.map((f, i) => (
+                    <li key={i}>
+                      <span className="failed-file-name">{f.fileName}</span>
+                      <span className="failed-file-reason">{f.reason}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
           )}
         </div>
       )}

@@ -38,47 +38,47 @@ export async function parsePdf(filePath: string): Promise<MediaParseOutcome> {
       standardFontDataUrl: path.join(__dirname, '../../node_modules/pdfjs-dist/standard_fonts/'),
     }).promise;
 
-    const maxPages = config.maxPdfPages;
-    if (doc.numPages > maxPages) {
-      console.warn(`[MediaParser] PDF ${fileName} has ${doc.numPages} pages (limit: ${maxPages}), skipping`);
+    try {
+      const maxPages = config.maxPdfPages;
+      if (doc.numPages > maxPages) {
+        console.warn(`[MediaParser] PDF ${fileName} has ${doc.numPages} pages (limit: ${maxPages}), skipping`);
+        return { ok: false, error: { filePath, fileName, error: `PDF too many pages (${doc.numPages} > ${maxPages})` } };
+      }
+      const totalPages = doc.numPages;
+
+      const results: MediaParseResult[] = [];
+
+      for (let i = 1; i <= totalPages; i++) {
+        const page = await doc.getPage(i);
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const textContent = await page.getTextContent() as any;
+          const text = assembleTextFromPdf(textContent);
+          if (text.trim()) {
+            results.push({
+              filePath,
+              fileName,
+              sourceType: 'document',
+              text: `📄 [Document: ${fileName}, Page ${i} of ${doc.numPages}]\n${text}`,
+              subSource: `Page ${i}`,
+              confidence: 0.95,
+              parsedWith: 'pdfjs-dist',
+            });
+          }
+        } finally {
+          page.cleanup();
+        }
+      }
+
+      if (results.length === 0) {
+        return { ok: true, results: [{ filePath, fileName, sourceType: 'document', text: `📄 [Document: ${fileName}]\n[Scanned PDF - no extractable text]`, confidence: 0.1, parsedWith: 'pdfjs-dist' }] };
+      }
+
+      return { ok: true, results };
+    } finally {
       await doc.cleanup();
       await doc.destroy();
-      return { ok: false, error: { filePath, fileName, error: `PDF too many pages (${doc.numPages} > ${maxPages})` } };
     }
-    const totalPages = doc.numPages;
-
-    const results: MediaParseResult[] = [];
-
-    for (let i = 1; i <= totalPages; i++) {
-      const page = await doc.getPage(i);
-      try {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const textContent = await page.getTextContent() as any;
-        const text = assembleTextFromPdf(textContent);
-        if (text.trim()) {
-          results.push({
-            filePath,
-            fileName,
-            sourceType: 'document',
-            text: `📄 [Document: ${fileName}, Page ${i} of ${doc.numPages}]\n${text}`,
-            subSource: `Page ${i}`,
-            confidence: 0.95,
-            parsedWith: 'pdfjs-dist',
-          });
-        }
-      } finally {
-        page.cleanup();
-      }
-    }
-
-    await doc.cleanup();
-    await doc.destroy();
-
-    if (results.length === 0) {
-      return { ok: true, results: [{ filePath, fileName, sourceType: 'document', text: `📄 [Document: ${fileName}]\n[Scanned PDF - no extractable text]`, confidence: 0.1, parsedWith: 'pdfjs-dist' }] };
-    }
-
-    return { ok: true, results };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes('password') || msg.includes('Password')) {
